@@ -22,7 +22,7 @@ echo "PyTorch:      $(python3 -c 'import torch; print(torch.__version__)')"
 # 2. Bootstrap Wan 2.2 models from HF if not already cached
 /opt/bootstrap_wan22.sh
 
-# 3. Start ComfyUI on 0.0.0.0:8188
-echo "Starting ComfyUI on port 8188..."
+# 3. Start ComfyUI bound strictly to loopback (reached only via the SSH tunnel)
+echo "Starting ComfyUI on 127.0.0.1:8188..."
 cd /opt/ComfyUI
-exec python3 main.py --listen 0.0.0.0 --port 8188 --disable-metadata
+exec python3 main.py --listen 127.0.0.1 --port 8188 --disable-metadata

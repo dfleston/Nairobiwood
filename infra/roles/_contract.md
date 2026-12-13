@@ -1,0 +1,112 @@
+# Nairobiwood — Headless GPU Worker Role Contract
+
+**Status:** Phase 1 (2026-12-13). Companion to `architecture_planes.md` (control vs execution plane)
+and `migration.md` (Track A/B/C).
+
+Every execution-plane container is a **"modelized" headless worker**: one container image per model
+family, self-describing, independently runnable, and reached *only* through an SSH tunnel by the
+laptop control plane (`comfy_factory_mcp`). This document is the contract every role must satisfy.
+
+---
+
+## 1. Hard rules (non-negotiable)
+
+1. **Headless ComfyUI, loopback only.** The container starts ComfyUI bound to
+   `127.0.0.1:8188` (never `0.0.0.0`). The only exposed port is `22/tcp` (SSH).
+2. **No baked weights.** Images ship code and node packs only. Base weights are pulled from
+   Hugging Face at boot from a pinned manifest, honouring `HF_TOKEN`.
+3. **No private LoRAs in the image.** Character LoRAs arrive per-session into
+   `/dev/shm/factory_scratch/active_loras` and are shredded after the render.
+4. **Ephemeral scratch.** `/dev/shm/factory_scratch` when `/dev/shm` ≥ 4 GB, else
+   `/tmp/factory_scratch`. Physical `input/scratch` and `output/scratch` dirs are required by
+   ComfyUI ≥ 0.46 path validation (never symlinks).
+5. **Pods never talk to each other.** Cross-pod handoffs are control-plane mediated
+   (download → upload). See `architecture_planes.md` §4.
+6. **One role = one model family.** A worker loads only its own role's models.
+
+---
+
+## 2. `role.json` (the role manifest)
+
+Every role directory `infra/roles/<role>/` contains a `role.json`:
+
+```json
+{
+  "role": "video-ltx23",
+  "label": "Video — LTX-2.3 22B Joint AV",
+  "model_family": "ltx23",
+  "serves_stages": ["video"],
+  "serves_engines": ["ltx23"],
+  "capabilities": ["infer", "train"],
+  "min_vram_gb": 48,
+  "comfy_port": 8188,
+  "comfy_bind": "127.0.0.1",
+  "models_manifest": "experiments/ltx23-phase0/ltx23_models_manifest.json",
+  "model_cache": "/workspace/models",
+  "workflows": ["ltx23_video_from_keyframes", "ltx23_character_board"],
+  "launch_flags": ["--disable-metadata", "--reserve-vram", "14"],
+  "healthcheck": "healthcheck.sh",
+  "container_image_env": "LTX23_CONTAINER_IMAGE",
+  "dockerfile": "experiments/ltx23-phase0/Dockerfile"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `role` | Unique role id; must equal the directory name. |
+| `label` | Human-readable name for the Director Studio / status output. |
+| `model_family` | `flux` \| `wan22` \| `ltx23` \| `ltx25`. |
+| `serves_stages` | `keyframes` and/or `video` — which pipeline stage this worker runs. |
+| `serves_engines` | Video-engine enum values this worker can render (`wan22`/`ltx23`/`ltx25`); empty for the keyframes worker. |
+| `capabilities` | `infer` and/or `train`. |
+| `min_vram_gb` | Minimum VRAM the provider filter must honour for this role. |
+| `comfy_port` / `comfy_bind` | ComfyUI listen port and bind address (loopback). |
+| `models_manifest` | Repo-root-relative path to the pinned HF weight manifest. |
+| `model_cache` | Container path where weights are staged (`/workspace/models` when a volume is attached). |
+| `workflows` | Workflow stems (`workflows/<stem>_pipeline.json`) this worker executes. |
+| `launch_flags` | Extra ComfyUI `main.py` flags (e.g. `--reserve-vram 14`). |
+| `healthcheck` | Healthcheck script name inside the role directory. |
+| `container_image_env` | `.env` key that overrides the container image for this role. |
+| `dockerfile` | Repo-root-relative Dockerfile path (may live outside the role dir). |
+
+The control plane loads and validates these in
+`mcp-server/src/comfy_factory_mcp/worker_roles.py`; `ROLE_BY_ENGINE` routes a requested video
+engine to the worker that serves it, and the `keyframes` role serves the keyframe stage.
+
+---
+
+## 3. Role inventory (Phase 1)
+
+| Role | Model family | Stages | Engines | Image env |
+|---|---|---|---|---|
+| `keyframes` | flux | keyframes | — | `KEYFRAMES_CONTAINER_IMAGE` |
+| `video-ltx23` | ltx23 | video | ltx23 | `LTX23_CONTAINER_IMAGE` |
+| `video-wan22` | wan22 | video | wan22 | `CONTAINER_IMAGE` |
+| `video-ltx25` | ltx25 | video | ltx25 | `LTX25_CONTAINER_IMAGE` *(Phase 2)* |
+
+---
+
+## 4. Shared scripts
+
+- `infra/roles/_bootstrap.sh <role> <manifest> [comfy_root]` — manifest-driven HF download +
+  scratch/symlink setup. Generalized from `experiments/ltx23-phase0/bootstrap_ltx23.sh`.
+- `infra/roles/_healthcheck.sh <manifest> [comfy_root] [port]` — asserts ComfyUI `/system_stats`
+  is reachable and every manifest weight resolves on disk.
+
+New roles build from the shared context: `docker build -f infra/roles/<role>/Dockerfile -c .`
+(via CI: `context: ./infra`, `file: infra/roles/<role>/Dockerfile`).
+
+---
+
+## 5. Independently operable
+
+A role is "independently operable" when, with only `HF_TOKEN` supplied:
+
+```bash
+docker run --gpus all -e HF_TOKEN=... -p 2222:22 nairobiwood-<role>:latest
+ssh -N -L 127.0.0.1:8188:127.0.0.1:8188 -p 2222 root@127.0.0.1   # tunnel
+curl -s http://127.0.0.1:8188/system_stats                        # reachable
+docker exec <id> /opt/nairobiwood/roles/<role>/healthcheck.sh     # PASS
+```
+
+`infra/docker-compose.workers.yml` provides the same for a local smoke test.

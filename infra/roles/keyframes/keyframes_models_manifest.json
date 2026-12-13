@@ -1,0 +1,52 @@
+[
+  {
+    "id": "flux1_dev_fp8",
+    "repo_id": "Kijai/flux-fp8",
+    "filename": "flux1-dev-fp8.safetensors",
+    "target_subdir": "diffusion_models",
+    "target_filename": "flux1-dev-fp8.safetensors",
+    "gated": false,
+    "category": "image_diffusion",
+    "size_gb_est": 11.9
+  },
+  {
+    "id": "flux1_kontext_dev_fp8",
+    "repo_id": "unsloth/FLUX.1-Kontext-dev",
+    "filename": "flux1-kontext-dev.safetensors",
+    "target_subdir": "diffusion_models",
+    "target_filename": "flux1-kontext-dev-fp8.safetensors",
+    "gated": false,
+    "category": "image_edit",
+    "size_gb_est": 11.9
+  },
+  {
+    "id": "flux_clip_l",
+    "repo_id": "comfyanonymous/flux_text_encoders",
+    "filename": "clip_l.safetensors",
+    "target_subdir": "text_encoders",
+    "target_filename": "clip_l.safetensors",
+    "gated": false,
+    "category": "text_encoder",
+    "size_gb_est": 0.25
+  },
+  {
+    "id": "flux_t5xxl_fp8",
+    "repo_id": "comfyanonymous/flux_text_encoders",
+    "filename": "t5xxl_fp8_e4m3fn.safetensors",
+    "target_subdir": "text_encoders",
+    "target_filename": "t5xxl_fp8_e4m3fn.safetensors",
+    "gated": false,
+    "category": "text_encoder",
+    "size_gb_est": 4.9
+  },
+  {
+    "id": "flux_ae",
+    "repo_id": "unsloth/FLUX.1-dev",
+    "filename": "ae.safetensors",
+    "target_subdir": "vae",
+    "target_filename": "ae.safetensors",
+    "gated": false,
+    "category": "vae",
+    "size_gb_est": 0.34
+  }
+]

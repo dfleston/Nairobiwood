@@ -1,0 +1,23 @@
+{
+  "role": "video-wan22",
+  "label": "Video — Wan 2.2 14B MoE (legacy)",
+  "model_family": "wan22",
+  "serves_stages": ["video"],
+  "serves_engines": ["wan22"],
+  "capabilities": ["infer", "train"],
+  "min_vram_gb": 48,
+  "comfy_port": 8188,
+  "comfy_bind": "127.0.0.1",
+  "models_manifest": "infra/wan22_models_manifest.json",
+  "model_cache": "/workspace/models",
+  "workflows": [
+    "wan22_video_from_keyframes",
+    "wan22_frame_repair",
+    "wan22_frame_continue",
+    "wan22_post_export"
+  ],
+  "launch_flags": ["--disable-metadata"],
+  "healthcheck": "healthcheck.sh",
+  "container_image_env": "CONTAINER_IMAGE",
+  "dockerfile": "infra/Dockerfile.wan22"
+}

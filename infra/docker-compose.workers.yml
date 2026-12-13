@@ -1,0 +1,34 @@
+# Nairobiwood — local smoke test for headless GPU worker roles.
+#
+# The pods normally run on Runpod / Vast.ai and are reached over an SSH tunnel by the control
+# plane. This compose file is only for building and smoke-testing a role on a local GPU host.
+#
+#   HF_TOKEN=... docker compose -f infra/docker-compose.workers.yml --profile keyframes up --build
+#   ssh -N -L 127.0.0.1:8188:127.0.0.1:8188 -p 2222 root@127.0.0.1
+#   docker compose -f infra/docker-compose.workers.yml exec keyframes \
+#     /opt/nairobiwood/roles/keyframes/healthcheck.sh
+#
+# Video roles (ltx23 / wan22) reuse their existing Dockerfiles; add them here when needed.
+name: nairobiwood-workers
+
+services:
+  keyframes:
+    profiles: ["keyframes"]
+    build:
+      context: .
+      dockerfile: roles/keyframes/Dockerfile
+    image: nairobiwood-keyframes:local
+    # Requires the NVIDIA container toolkit on the host.
+    gpus: all
+    ports:
+      - "2222:22"
+    environment:
+      HF_TOKEN: "${HF_TOKEN:-}"
+      HF_HUB_ENABLE_HF_TRANSFER: "1"
+    volumes:
+      - nw-keyframes-models:/workspace
+    shm_size: "16gb"
+    restart: "no"
+
+volumes:
+  nw-keyframes-models:

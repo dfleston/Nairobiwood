@@ -82,6 +82,7 @@ COPY bootstrap_wan22.sh /opt/bootstrap_wan22.sh
 COPY entrypoint-wan22.sh /entrypoint.sh
 RUN chmod +x /opt/bootstrap_wan22.sh /entrypoint.sh
 
-EXPOSE 22 8188
+# Strictly SSH only; ComfyUI 8188 is reached exclusively through the tunnel.
+EXPOSE 22
 
 ENTRYPOINT ["/entrypoint.sh"]

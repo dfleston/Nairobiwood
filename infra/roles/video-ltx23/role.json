@@ -1,0 +1,18 @@
+{
+  "role": "video-ltx23",
+  "label": "Video — LTX-2.3 22B Joint Audio-Video",
+  "model_family": "ltx23",
+  "serves_stages": ["video"],
+  "serves_engines": ["ltx23"],
+  "capabilities": ["infer", "train"],
+  "min_vram_gb": 48,
+  "comfy_port": 8188,
+  "comfy_bind": "127.0.0.1",
+  "models_manifest": "experiments/ltx23-phase0/ltx23_models_manifest.json",
+  "model_cache": "/workspace/models",
+  "workflows": ["ltx23_video_from_keyframes", "ltx23_character_board"],
+  "launch_flags": ["--disable-metadata", "--reserve-vram", "14"],
+  "healthcheck": "healthcheck.sh",
+  "container_image_env": "LTX23_CONTAINER_IMAGE",
+  "dockerfile": "experiments/ltx23-phase0/Dockerfile"
+}
