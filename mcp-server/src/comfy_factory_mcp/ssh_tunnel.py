@@ -176,7 +176,7 @@ class SSHTunnelManager:
         is_prebaked = False
         try:
             check = await self.run_remote(
-                "test -f /opt/start_ltx23_services.sh -o -f /opt/bootstrap_wan22.sh -o -f /opt/bootstrap_ltx23.sh && echo prebaked || echo vanilla"
+                "test -f /opt/start_ltx23_services.sh -o -f /opt/bootstrap_wan22.sh -o -f /opt/bootstrap_ltx23.sh -o -f /opt/nairobiwood/_bootstrap.sh && echo prebaked || echo vanilla"
             )
             is_prebaked = "prebaked" in check
         except Exception:
@@ -208,7 +208,7 @@ class SSHTunnelManager:
                         proc_state = ""
                     if "failed" in proc_state or ("unstarted" in proc_state and kicked_bootstrap):
                         logs = await self.run_remote(
-                            "tail -n 30 /tmp/bootstrap_wan22.log /tmp/bootstrap_ltx23.log /tmp/comfyui.log 2>/dev/null || true"
+                            "tail -n 30 /tmp/bootstrap_wan22.log /tmp/bootstrap_ltx23.log /tmp/bootstrap.log /tmp/entrypoint.log /tmp/comfyui.log 2>/dev/null || true"
                         )
                         raise SSHTunnelError(
                             f"Pre-baked container bootstrap/ComfyUI exited unexpectedly:\n{logs.strip()}"
@@ -218,6 +218,8 @@ class SSHTunnelManager:
                         await self.run_remote(
                             "if [ -x /opt/start_ltx23_services.sh ]; then "
                             "/opt/start_ltx23_services.sh; "
+                            "elif [ -f /opt/nairobiwood/_bootstrap.sh ]; then "
+                            "nohup /entrypoint.sh > /tmp/entrypoint.log 2>&1 & "
                             "elif [ -f /opt/bootstrap_ltx23.sh ]; then "
                             "nohup bash -c 'PATH=/opt/venv/bin:/root/.local/bin:$PATH /opt/bootstrap_ltx23.sh > /tmp/bootstrap_ltx23.log 2>&1 && "
                             "cd /opt/ComfyUI && exec /opt/venv/bin/python3 main.py --listen 127.0.0.1 --port 8188 "
