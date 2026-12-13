@@ -1,5 +1,16 @@
 # Agent Operating Instructions
 
+## 🛑 POD LIFECYCLE RULES (MANDATORY — HIGHEST PRIORITY)
+
+1. **NEVER terminate a GPU pod/instance without explicit user approval.**
+   `factory_down` **terminates** and destroys the pod (and its `/workspace` state). It is
+   destructive. Always ask the user first, in plain words, and wait for a clear yes.
+2. **Pause, don't kill.** When cost control or a stop is wanted, use **`factory_pause`**
+   (RunPod `podStop` / Vast `state: stopped`). It **stops billing but keeps the pod and its
+   volume**, so it can be resumed cheaply with **`factory_resume`**. Prefer pause over terminate.
+3. Terminate **only** when the user explicitly says to terminate / tear down / delete.
+4. Never auto-terminate as cleanup after a run. Leave the pod paused or running and report it.
+
 ## RESTRICTED MODE ACTIVE
 Agents operating in this environment are subject to strict restrictions:
 

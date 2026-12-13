@@ -89,4 +89,4 @@ async def test_factory_up_selects_image_per_engine(
         assert up["engine"] == engine
         assert _provisioned == [getattr(settings, expected_attr)]
     finally:
-        await svc.factory_down()
+        await svc.factory_down(confirm=True)

@@ -28,6 +28,7 @@ class ActiveFactoryState(BaseModel):
     tunnel_pid: int | None = None
     network_volume_id: str | None = None
     datacenter_id: str | None = None
+    paused: bool = False
     started_at: str = Field(default_factory=utc_now_iso)
 
 

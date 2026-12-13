@@ -26,10 +26,20 @@ async def _cmd_up(args: argparse.Namespace) -> None:
     print(json.dumps(result, indent=2))
 
 
-async def _cmd_down() -> None:
+async def _cmd_down(args: argparse.Namespace) -> None:
     svc = FactoryService(FactorySettings())
-    result = await svc.factory_down()
+    result = await svc.factory_down(confirm=args.confirm)
     print(json.dumps(result, indent=2))
+
+
+async def _cmd_pause() -> None:
+    svc = FactoryService(FactorySettings())
+    print(json.dumps(await svc.factory_pause(), indent=2))
+
+
+async def _cmd_resume() -> None:
+    svc = FactoryService(FactorySettings())
+    print(json.dumps(await svc.factory_resume(), indent=2))
 
 
 async def _cmd_attach() -> None:
@@ -93,7 +103,10 @@ def main() -> None:
         help="Skip background model download during pod boot",
     )
 
-    sub.add_parser("down", help="Terminate active GPU pod/instance and close SSH tunnel")
+    p_down = sub.add_parser("down", help="TERMINATE the active GPU pod/instance (destructive; needs --confirm)")
+    p_down.add_argument("--confirm", action="store_true", help="Required: acknowledge the pod will be destroyed")
+    sub.add_parser("pause", help="Stop the pod (billing stops; pod + volume kept)")
+    sub.add_parser("resume", help="Resume a paused pod and reopen the SSH tunnel")
     sub.add_parser("attach", help="Re-attach to an active pod (reopen SSH tunnel, report ComfyUI)")
     sub.add_parser("status", help="Show active factory status")
     sub.add_parser("studio", help="Launch Director Studio web server on 127.0.0.1:8190")
@@ -127,7 +140,11 @@ def main() -> None:
     if args.command == "up":
         asyncio.run(_cmd_up(args))
     elif args.command == "down":
-        asyncio.run(_cmd_down())
+        asyncio.run(_cmd_down(args))
+    elif args.command == "pause":
+        asyncio.run(_cmd_pause())
+    elif args.command == "resume":
+        asyncio.run(_cmd_resume())
     elif args.command == "attach":
         asyncio.run(_cmd_attach())
     elif args.command == "status":

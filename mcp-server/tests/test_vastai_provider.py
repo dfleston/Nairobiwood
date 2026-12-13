@@ -275,7 +275,7 @@ async def test_factory_up_and_down_with_vastai_provider(
     assert all(img == settings.ltx23_container_image for img in provisioned_images)
     assert load_active_factory_state(settings) is not None
 
-    down_res = await svc.factory_down()
+    down_res = await svc.factory_down(confirm=True)
     assert down_res["status"] == "terminated"
     assert down_res["provider"] == "vastai"
     assert events == [

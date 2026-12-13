@@ -202,10 +202,31 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
 
     @mcp.tool(
         name="factory_down",
-        description="Terminate the active RunPod or Vast.ai GPU instance and close local SSH tunnels immediately.",
+        description=(
+            "TERMINATE the active RunPod/Vast.ai GPU instance (DESTRUCTIVE: destroys the pod and its "
+            "/workspace). Requires confirm=True. Per the pod lifecycle rules, never terminate without "
+            "explicit user approval — use factory_pause to stop billing while keeping the pod."
+        ),
     )
-    async def factory_down() -> str:
-        return json.dumps(await svc.factory_down(), indent=2)
+    async def factory_down(confirm: bool = False) -> str:
+        return json.dumps(await svc.factory_down(confirm=confirm), indent=2)
+
+    @mcp.tool(
+        name="factory_pause",
+        description=(
+            "Stop the active pod (RunPod podStop / Vast stopped): billing stops while the pod and its "
+            "volume are kept. Resume with factory_resume. Preferred over factory_down."
+        ),
+    )
+    async def factory_pause() -> str:
+        return json.dumps(await svc.factory_pause(), indent=2)
+
+    @mcp.tool(
+        name="factory_resume",
+        description="Resume a paused pod and reopen its SSH tunnel (ports may change on resume).",
+    )
+    async def factory_resume() -> str:
+        return json.dumps(await svc.factory_resume(), indent=2)
 
     @mcp.tool(
         name="factory_attach",

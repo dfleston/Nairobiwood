@@ -98,8 +98,10 @@ class FactoryService:
                 if load_active_factory_state(self.settings) is None:
                     break
                 if is_session_idle_expired(self.settings):
+                    # Pod lifecycle rule: never terminate without user approval. Pause instead
+                    # (stops billing; keeps the pod + volume so it can be resumed).
                     try:
-                        await self.factory_down()
+                        await self.factory_pause()
                     except Exception:  # noqa: BLE001
                         pass
                     break
@@ -237,6 +239,7 @@ class FactoryService:
             "comfy_reachable": comfy_stats is not None,
             "comfy_url": f"http://127.0.0.1:{state.local_comfy_port}",
             "network_volume_id": state.network_volume_id,
+            "paused": state.paused,
         }
 
     async def factory_up(
@@ -406,10 +409,27 @@ class FactoryService:
         save_active_factory_state(state, self.settings)
         return {**state.model_dump(), "bootstrap_models_started": bootstrap_models}
 
-    async def factory_down(self) -> dict[str, Any]:
+    async def factory_down(self, confirm: bool = False) -> dict[str, Any]:
+        """TERMINATE the active pod (destructive). Requires ``confirm=True``.
+
+        Pod lifecycle rule: never terminate without explicit user approval. Without ``confirm``
+        this returns a refusal; use :meth:`factory_pause` to stop billing while keeping the pod.
+        """
         state = load_active_factory_state(self.settings)
         if state is None:
             return {"status": "idle", "message": "No active factory pod."}
+        if not confirm:
+            return {
+                "status": "confirmation_required",
+                "message": (
+                    "factory_down TERMINATES and destroys the pod (and its /workspace state). "
+                    "Re-call with confirm=True to proceed, or use factory_pause to stop billing "
+                    "while keeping the pod."
+                ),
+                "provider": state.provider,
+                "pod_id": state.pod_id,
+                "paused": state.paused,
+            }
         SSHTunnelManager.stop_tunnel(state.tunnel_pid)
         if state.provider == "vastai":
             vast_key = self.settings.resolved_vast_api_key()
@@ -425,6 +445,58 @@ class FactoryService:
             await provider.terminate_pod(state.pod_id)
         clear_active_factory_state(self.settings)
         return {"status": "terminated", "provider": state.provider, "pod_id": state.pod_id}
+
+    async def factory_pause(self) -> dict[str, Any]:
+        """Stop the active pod (RunPod podStop / Vast stopped): billing stops, pod + volume kept."""
+        state = load_active_factory_state(self.settings)
+        if state is None:
+            return {"status": "idle", "message": "No active factory pod."}
+        provider = self._get_provider(state.provider)
+        await provider.pause_pod(state.pod_id)
+        SSHTunnelManager.stop_tunnel(state.tunnel_pid)
+        state.tunnel_pid = None
+        state.paused = True
+        save_active_factory_state(state, self.settings)
+        return {
+            "status": "paused",
+            "provider": state.provider,
+            "pod_id": state.pod_id,
+            "message": "Pod stopped; billing halted, pod + volume kept. Use factory_resume to continue.",
+        }
+
+    async def factory_resume(self) -> dict[str, Any]:
+        """Resume a paused pod and re-open its SSH tunnel (ports may change on resume)."""
+        state = load_active_factory_state(self.settings)
+        if state is None:
+            return {"status": "idle", "message": "No active factory pod."}
+        provider = self._get_provider(state.provider)
+        await provider.resume_pod(state.pod_id)
+        state.paused = False
+        save_active_factory_state(state, self.settings)
+        try:
+            ssh_host, ssh_port = await provider.wait_for_ssh_endpoint(state.pod_id)
+            state.ssh_host, state.ssh_port = ssh_host, ssh_port
+            tunnel = SSHTunnelManager(
+                ssh_host, ssh_port, self.settings.resolved_ssh_key(), local_port=state.local_comfy_port
+            )
+            state.tunnel_pid = tunnel.start_tunnel()
+            save_active_factory_state(state, self.settings)
+        except Exception as exc:  # noqa: BLE001
+            save_active_factory_state(state, self.settings)
+            return {
+                "status": "resumed_no_tunnel",
+                "provider": state.provider,
+                "pod_id": state.pod_id,
+                "error": str(exc),
+                "message": "Pod resumed but the tunnel/SSH endpoint was not ready; call factory_attach.",
+            }
+        return {
+            "status": "resumed",
+            "provider": state.provider,
+            "pod_id": state.pod_id,
+            "ssh_host": ssh_host,
+            "ssh_port": ssh_port,
+        }
 
     async def factory_attach(self) -> dict[str, Any]:
         """Re-attach to an already-provisioned pod: (re)open the SSH tunnel if needed and report

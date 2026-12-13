@@ -49,6 +49,10 @@ class CloudProvider(Protocol):
 
     async def terminate_pod(self, pod_id: str) -> None: ...
 
+    async def pause_pod(self, pod_id: str) -> None: ...
+
+    async def resume_pod(self, pod_id: str) -> None: ...
+
 
 class RunPodProvider:
     """RunPod Secure Cloud GraphQL adapter (strictly SSH 22/tcp, never exposing 8188)."""
@@ -236,10 +240,31 @@ class RunPodProvider:
         raise CloudProviderError(f"Timed out waiting for RunPod SSH endpoint on pod {pod_id}.")
 
     async def terminate_pod(self, pod_id: str) -> None:
-        """Terminate an active RunPod pod immediately to stop hourly billing."""
+        """Terminate an active RunPod pod immediately to stop hourly billing.
+
+        DESTRUCTIVE: destroys the pod and its /workspace. Prefer ``pause_pod``.
+        """
         mutation = """
         mutation TerminatePod($input: PodTerminateInput!) {
           podTerminate(input: $input)
+        }
+        """
+        await self._graphql(mutation, {"input": {"podId": pod_id}})
+
+    async def pause_pod(self, pod_id: str) -> None:
+        """Stop a RunPod pod (podStop): billing stops; the pod and its volume are kept."""
+        mutation = """
+        mutation StopPod($input: PodStopInput!) {
+          podStop(input: $input) { id desiredStatus }
+        }
+        """
+        await self._graphql(mutation, {"input": {"podId": pod_id}})
+
+    async def resume_pod(self, pod_id: str) -> None:
+        """Resume a stopped RunPod pod (podResume)."""
+        mutation = """
+        mutation ResumePod($input: PodResumeInput!) {
+          podResume(input: $input) { id desiredStatus }
         }
         """
         await self._graphql(mutation, {"input": {"podId": pod_id}})
@@ -562,8 +587,29 @@ class VastAIProvider:
             f"Timed out waiting for Vast.ai SSH endpoint on instance {pod_id} (last_status={last_status})."
         )
 
+    async def pause_pod(self, pod_id: str) -> None:
+        """Stop a Vast.ai instance (billing stops; instance + disk are kept)."""
+        url = f"{self.api_url}/instances/{pod_id}/"
+        resp = await self._raw_request("PUT", url, json_data={"state": "stopped"})
+        if resp.status_code >= 400:
+            raise CloudProviderError(
+                f"Vast.ai stop /instances/{pod_id}/ failed ({resp.status_code}): {resp.text[:300]}"
+            )
+
+    async def resume_pod(self, pod_id: str) -> None:
+        """Start a stopped Vast.ai instance again."""
+        url = f"{self.api_url}/instances/{pod_id}/"
+        resp = await self._raw_request("PUT", url, json_data={"state": "running"})
+        if resp.status_code >= 400:
+            raise CloudProviderError(
+                f"Vast.ai start /instances/{pod_id}/ failed ({resp.status_code}): {resp.text[:300]}"
+            )
+
     async def terminate_pod(self, pod_id: str) -> None:
-        """Destroy an active Vast.ai instance immediately to stop billing."""
+        """Destroy an active Vast.ai instance immediately to stop billing.
+
+        DESTRUCTIVE: destroys the instance and its disk. Prefer ``pause_pod``.
+        """
         url_v0 = f"{self.api_url}/instances/{pod_id}/"
         resp = await self._raw_request("DELETE", url_v0, json_data={})
         if resp.status_code in (404, 410):

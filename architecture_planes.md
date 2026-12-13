@@ -140,4 +140,22 @@ Because node `21` now depends on `950`, ComfyUI runs the unload **after** Gemma-
 
 Fits the 46,068 MiB L40S with headroom. Cost of the test: $0 extra (pod already warm).
 
+---
+
+## 9. Pod lifecycle rules (mandatory)
+
+These govern every control-plane action against the execution plane.
+
+1. **Never terminate a pod/instance without explicit user approval.** `factory_down`
+   **terminates** (destroys the pod and its `/workspace` state) and therefore requires
+   `confirm=True`; calling it without confirmation returns a refusal, not a teardown.
+2. **Pause instead of terminating.** `factory_pause` stops the pod
+   (RunPod `podStop` / Vast `state: stopped`): **billing stops, the pod and its volume are
+   kept**. `factory_resume` brings it back. Use pause for cost control / between sessions.
+3. **Terminate only on an explicit user instruction** to tear down / delete.
+4. **No automatic teardown** as run cleanup — leave the pod paused (or running) and report it.
+
+`ActiveFactoryState.paused` records whether the tracked pod is currently paused.
+
+
 
