@@ -40,6 +40,7 @@ class CharacterSpec(BaseModel):
     video_engine: Literal["wan22", "ltx23"] = "ltx23"
     ltx_lora_path: str | None = None
     trigger_word: str = ""
+    flux_trigger_word: str = ""
     lora_strength: float = 0.85
     appearance: str = ""
     default_wardrobe: str = ""

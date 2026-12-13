@@ -547,6 +547,53 @@ class FactoryService:
             "projects": projects,
         }
 
+    # --- Hugging Face character vault (references + LoRAs; storage only) ---
+
+    async def push_character_vault(
+        self,
+        *,
+        character: str,
+        photos: str | None = None,
+        videos: str | None = None,
+        datasets: dict[str, str] | None = None,
+        loras: dict[str, list[str]] | None = None,
+        manifest: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Stage + push a character's references/datasets and LoRAs to their private HF repos."""
+        from comfy_factory_mcp import hf_vault
+
+        out: dict[str, Any] = {"character": character, "refs_repo": hf_vault.repo_ids(self.settings, character)[0]}
+        if manifest:
+            hf_vault.write_manifest(self.settings, character, manifest)
+        if photos or videos or datasets:
+            out["refs"] = hf_vault.push_refs(
+                self.settings, character, photos=photos, videos=videos, datasets=datasets
+            )
+        for version, files in (loras or {}).items():
+            out.setdefault("loras", []).append(
+                hf_vault.push_lora(self.settings, character, version, files)
+            )
+        return out
+
+    async def pull_character_vault(
+        self, *, character: str, what: Literal["all", "refs", "lora"] = "all", dest: str | None = None
+    ) -> dict[str, Any]:
+        """Pull a character's references and/or LoRAs from HF into the local vault."""
+        from comfy_factory_mcp import hf_vault
+
+        out: dict[str, Any] = {"character": character}
+        if what in ("all", "refs"):
+            out["refs"] = hf_vault.pull_refs(self.settings, character, dest)
+        if what in ("all", "lora"):
+            out["lora"] = hf_vault.pull_lora(self.settings, character, dest)
+        return out
+
+    async def list_character_vault(self, *, character: str) -> dict[str, Any]:
+        """List a character's HF vault repos (read token) + the local mirror summary."""
+        from comfy_factory_mcp import hf_vault
+
+        return hf_vault.list_vault(self.settings, character)
+
     async def start_lora_training(
         self,
         *,

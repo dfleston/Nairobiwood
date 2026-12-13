@@ -145,6 +145,7 @@ def make_character_entry(
                 "mode": "kontext_portrait" if use_soul else "description_only",
                 "lora_name": None,
                 "trigger_word": "",
+                "flux_trigger_word": "",
                 "lora_strength": 0.85,
             },
         },
@@ -461,6 +462,7 @@ def resolve_scene_continuity(project: dict[str, Any]) -> dict[str, Any]:
                 "mode": "kontext_portrait" if ch.get("entity_type", "human") == "human" else "description_only",
                 "lora_name": None,
                 "trigger_word": "",
+                "flux_trigger_word": "",
                 "lora_strength": 0.85,
             },
         )
@@ -770,6 +772,7 @@ def stage_bible_into_comfy_project(
             video_engine=video_engine,
             ltx_lora_path=ltx_lora_path,
             trigger_word=nw.get("trigger_word") or "",
+            flux_trigger_word=nw.get("flux_trigger_word") or "",
             lora_strength=float(nw.get("lora_strength") or 0.85),
             appearance=ch.get("appearance") or "",
             default_wardrobe=ch.get("default_wardrobe") or ch.get("appearance") or "",
@@ -856,6 +859,10 @@ def stage_bible_into_comfy_project(
                 if continuity_notes and start_prompt_raw
                 else (start_prompt_raw or "; ".join(continuity_notes))
             )
+            # Inject the FLUX keyframe LoRA trigger (e.g. "dleston man") when the character carries one.
+            flux_trig = (primary_spec.flux_trigger_word if primary_spec else "") or ""
+            if flux_trig and flux_trig.lower() not in start_prompt.lower():
+                start_prompt = f"{flux_trig}, {start_prompt}".strip().strip(",").strip()
 
             end_prompt = ef.get("prompt") or None
             motion_prompt = vid.get("motion_prompt") or shot.get("camera_motion", {}).get("description") or ""

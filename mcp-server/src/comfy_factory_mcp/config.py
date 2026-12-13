@@ -39,6 +39,12 @@ class FactorySettings(BaseSettings):
         validation_alias=AliasChoices("ghcr_token", "GHCR_TOKEN", "GPToken", "GITHUB_TOKEN"),
     )
     hf_token: str = Field(default="")
+    hf_user: str = Field(default="")
+    hf_token_write: str = Field(
+        default="",
+        validation_alias=AliasChoices("hf_token_write", "HF_TOKEN_WRITE"),
+    )
+    nw_hf_prefix: str = Field(default="nw-")
     ssh_key_path: Path = Field(
         default_factory=lambda: Path("~/.ssh/id_ed25519_factory").expanduser()
     )

@@ -225,6 +225,45 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         return json.dumps(await svc.list_local_assets(), indent=2)
 
     @mcp.tool(
+        name="push_character_vault",
+        description=(
+            "Stage + push a character's references/datasets and LoRAs to their private Hugging Face repos "
+            "(<HF_USER>/nw-<char>-refs [dataset] and /nw-<char>-lora [model]). Storage only — no training. "
+            "Requires HF_USER and a write token (HF_TOKEN_WRITE)."
+        ),
+    )
+    async def push_character_vault(
+        character: str,
+        photos: str | None = None,
+        videos: str | None = None,
+        datasets: dict[str, str] | None = None,
+        loras: dict[str, list[str]] | None = None,
+        manifest: dict[str, Any] | None = None,
+    ) -> str:
+        res = await svc.push_character_vault(
+            character=character, photos=photos, videos=videos, datasets=datasets, loras=loras, manifest=manifest
+        )
+        return json.dumps(res, indent=2)
+
+    @mcp.tool(
+        name="pull_character_vault",
+        description="Pull a character's references and/or LoRAs from their private Hugging Face repos into the local vault.",
+    )
+    async def pull_character_vault(
+        character: str,
+        what: Literal["all", "refs", "lora"] = "all",
+        dest: str | None = None,
+    ) -> str:
+        return json.dumps(await svc.pull_character_vault(character=character, what=what, dest=dest), indent=2)
+
+    @mcp.tool(
+        name="list_character_vault",
+        description="List a character's Hugging Face vault repos (refs + lora) and the local mirror summary.",
+    )
+    async def list_character_vault(character: str) -> str:
+        return json.dumps(await svc.list_character_vault(character=character), indent=2)
+
+    @mcp.tool(
         name="prepare_training_videos",
         description=(
             "Slice a folder of raw .mp4 videos at native FPS into 8n+1 training clips in clips/ "
