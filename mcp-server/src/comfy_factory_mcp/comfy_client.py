@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import uuid
@@ -36,22 +37,34 @@ class ComfyUIClient:
         self.base_url = base_url.rstrip("/")
 
     async def upload_image(self, image_path: Path, subfolder: str = "", overwrite: bool = True) -> str:
-        """Upload an image directly to ComfyUI's /upload/image endpoint (bypasses symlink restrictions)."""
+        """Upload an image to ComfyUI's /upload/image endpoint (bypasses symlink restrictions).
+
+        Uses a generous timeout plus retries: a ~7 MB keyframe can stall over a slow SSH tunnel,
+        and the old 30 s cap produced spurious ``ReadTimeout``s after large downloads.
+        """
         data = {"overwrite": "true" if overwrite else "false"}
         if subfolder:
             data["subfolder"] = subfolder
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            with image_path.open("rb") as f:
-                resp = await client.post(
-                    f"{self.base_url}/upload/image",
-                    files={"image": (image_path.name, f, "image/png")},
-                    data=data,
-                )
-            resp.raise_for_status()
-            body = resp.json()
-            name = body.get("name", image_path.name)
-            sub = body.get("subfolder", "")
-            return f"{sub}/{name}" if sub else name
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=30.0)) as client:
+                    with image_path.open("rb") as f:
+                        resp = await client.post(
+                            f"{self.base_url}/upload/image",
+                            files={"image": (image_path.name, f, "image/png")},
+                            data=data,
+                        )
+                    resp.raise_for_status()
+                    body = resp.json()
+                    name = body.get("name", image_path.name)
+                    sub = body.get("subfolder", "")
+                    return f"{sub}/{name}" if sub else name
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                if attempt < 2:
+                    await asyncio.sleep(2.0 * (attempt + 1))
+        raise ComfyUIError(f"Image upload failed after retries: {last_err}")
 
     def load_workflow_and_map(self, workflow_name: str) -> tuple[dict[str, Any], dict[str, Any]]:
         """Load an API-format workflow JSON and its companion *_node_map.json."""
