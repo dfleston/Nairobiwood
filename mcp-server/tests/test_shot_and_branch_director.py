@@ -238,6 +238,10 @@ async def test_ltx23_shot_math_dev25_and_lean_lora_script(tmp_path: Path) -> Non
         use_fast_distill_lora=False,
     )
     assert rendered.engine == "ltx23"
+    # Render provenance is registered on the manifest
+    assert rendered.render_engine == "ltx23"
+    assert rendered.rendered_at is not None
+    assert rendered.render_run_id and rendered.render_run_id.startswith("vid_")
     assert rendered.prompt.startswith("leinad, ")
 
     wf = comfy.queued[-1]
@@ -339,6 +343,9 @@ async def test_ltx25_render_without_character_lora(tmp_path: Path) -> None:
         load_character_lora=False,
     )
     assert rendered.engine == "ltx25"
+    assert rendered.render_engine == "ltx25"
+    assert rendered.rendered_at is not None
+    assert rendered.render_run_id and rendered.render_run_id.startswith("vid_")
 
     wf = comfy.queued[-1]
     # LTX-2.5 loaders (transformer + Gemma-4 CLIPLoader type=ltxv)

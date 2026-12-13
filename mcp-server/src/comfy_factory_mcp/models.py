@@ -139,6 +139,11 @@ class ShotManifest(BaseModel):
     contact_strip_path: str | None = None
     last_frame_path: str | None = None
     checkpoints: dict[str, BranchCheckpoint] = Field(default_factory=dict)
+    # Render provenance — recorded on every approve_and_render_video so a rendered file's
+    # origin (which engine, which run, when) is never ambiguous.
+    rendered_at: str | None = None
+    render_engine: Literal["wan22", "ltx23", "ltx25"] | None = None
+    render_run_id: str | None = None
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
 

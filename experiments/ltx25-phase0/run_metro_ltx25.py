@@ -38,7 +38,7 @@ from comfy_factory_mcp.qa_metrics import FFPROBE_BIN, probe_media_info  # noqa: 
 from comfy_factory_mcp.service import FactoryService  # noqa: E402
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager  # noqa: E402
 
-PROJECT_NAME = "metro-encounter"
+PROJECT_NAME = os.environ.get("PROJECT_NAME", "metro-encounter")  # e.g. metro-encounter-ltx25
 SHOT_ID = os.environ.get("SHOT_ID", "s01_sh01")  # e.g. SHOT_ID=s02_sh01
 ENGINE = "ltx25"
 

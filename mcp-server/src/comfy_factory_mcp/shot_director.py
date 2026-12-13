@@ -1008,22 +1008,31 @@ class ShotDirector:
             await tunnel.purge_remote(f"/dev/shm/factory_scratch/active_loras/{scratch_tag}")
             await tunnel.purge_remote(remote_renders)
 
-        info = probe_media_info(master_local)
+        # Register provenance FIRST (immediately after the render lands locally) so the engine,
+        # run id and timestamp are recorded even if a later enrichment step is interrupted.
         manifest.keyframes.approved = True
         manifest.keyframes.status = "approved"
         manifest.engine = active_engine
+        manifest.render_engine = active_engine
+        manifest.render_run_id = scratch_tag
+        manifest.rendered_at = utc_now_iso()
         manifest.prompt = active_prompt
         manifest.video_motion_prompt = motion_prompt
         if spoken_text is not None:
             manifest.spoken_text = active_spoken or None
         if audio_cue is not None:
             manifest.audio_cue = active_cue
+        manifest.master_video_path = str(master_local)
+        manifest.preview_video_path = str(preview_local)
+        manifest.duration_sec = effective_duration
+        self.save_shot_manifest(sdir, manifest)
+
+        # Then enrich with probed media info + contact strip + last frame, and persist again.
+        info = probe_media_info(master_local)
         manifest.duration_sec = float(info["duration_sec"] or effective_duration)
         manifest.total_frames = int(
             info["frame_count"] or (ltx_frames if active_engine in ("ltx23", "ltx25") else wan_frames)
         )
-        manifest.master_video_path = str(master_local)
-        manifest.preview_video_path = str(preview_local)
         build_contact_strip(master_local, strip_local, num_samples=6)
         extract_single_frame(master_local, max(0, manifest.total_frames - 1), last_frame_local)
         manifest.contact_strip_path = str(strip_local)
