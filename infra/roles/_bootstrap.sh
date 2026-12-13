@@ -27,11 +27,14 @@ elif [[ -d "/workspace" && ! -e "/workspace/ComfyUI" ]]; then
   ln -sfn /opt/ComfyUI /workspace/ComfyUI
 fi
 
-# --- 2. Pick the model destination with enough free disk -------------------------
+# --- 2. Pick the model destination ------------------------------------------------
+# Reuse an already-populated /workspace/models: a re-run must NOT flip back to the empty
+# /opt/ComfyUI/models just because free space dropped below the threshold after the first pull.
 TARGET_DIR="$COMFY_ROOT/models"
 if [[ -d "/workspace" ]]; then
   WS_AVAIL_KB=$(df -Pk /workspace 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)
-  if [[ "${WS_AVAIL_KB:-0}" -ge 83886080 ]]; then
+  WS_USED_KB=$(du -sk /workspace/models 2>/dev/null | awk '{print $1}' || echo 0)
+  if [[ "${WS_USED_KB:-0}" -gt 10485760 || "${WS_AVAIL_KB:-0}" -ge 83886080 ]]; then
     TARGET_DIR="/workspace/models"
   fi
 fi
@@ -86,9 +89,16 @@ for idx, entry in enumerate(entries, start=1):
 
     print(f"[{idx}/{len(entries)}] [DOWNLOADING] {subdir}/{target_name} from {repo_id}...", flush=True)
     stage = dest_path.parent / f".tmp_{target_name}"
-    downloaded = hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(stage))
-    shutil.move(downloaded, dest_path)
-    shutil.rmtree(stage, ignore_errors=True)
+    try:
+        downloaded = hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(stage))
+        shutil.move(downloaded, dest_path)
+        shutil.rmtree(stage, ignore_errors=True)
+    except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(stage, ignore_errors=True)
+        if entry.get("optional"):
+            print(f"[{idx}/{len(entries)}] [SKIP] optional {subdir}/{target_name}: {exc}", flush=True)
+            continue
+        raise
     print(f"[{idx}/{len(entries)}] [READY] {subdir}/{target_name} "
           f"({dest_path.stat().st_size / 1e9:.2f} GB)", flush=True)
 PY

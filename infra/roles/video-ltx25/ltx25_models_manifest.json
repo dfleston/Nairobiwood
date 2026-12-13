@@ -70,14 +70,6 @@
     "target_filename": "ltx-2.5-duration-head-bf16.safetensors",
     "gated": true,
     "category": "model_patch"
-  },
-  {
-    "id": "ltx25_ic_lora_pixel_spatial_upscaler",
-    "repo_id": "Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler",
-    "filename": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
-    "target_subdir": "loras",
-    "target_filename": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
-    "gated": true,
-    "category": "ic_lora"
   }
 ]
+

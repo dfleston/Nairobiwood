@@ -18,7 +18,12 @@ if ! curl -sf -m 5 "http://127.0.0.1:${PORT}/system_stats" >/dev/null; then
   exit 1
 fi
 
-python3 - "$MANIFEST" "$COMFY_ROOT" <<'PY'
+PYTHON_BIN="/opt/venv/bin/python3"
+if [[ ! -x "$PYTHON_BIN" ]]; then
+  PYTHON_BIN="$(command -v python3)"
+fi
+
+"$PYTHON_BIN" - "$MANIFEST" "$COMFY_ROOT" <<'PY'
 import json
 import sys
 from pathlib import Path

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import time
@@ -38,7 +39,7 @@ from comfy_factory_mcp.service import FactoryService  # noqa: E402
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager  # noqa: E402
 
 PROJECT_NAME = "metro-encounter"
-SHOT_ID = "s01_sh01"
+SHOT_ID = os.environ.get("SHOT_ID", "s01_sh01")  # e.g. SHOT_ID=s02_sh01
 ENGINE = "ltx25"
 
 
@@ -70,6 +71,7 @@ async def remote_healthcheck(settings: FactorySettings, status: dict) -> str:
         local_port=settings.comfy_local_port,
     )
     out = await tunnel.run_remote(
+        "export PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin:$PATH; "
         "bash /opt/nairobiwood/roles/video-ltx25/healthcheck.sh 2>&1 || "
         "bash /opt/nairobiwood/roles/_healthcheck.sh /opt/nairobiwood/roles/video-ltx25/"
         "ltx25_models_manifest.json 2>&1"
@@ -115,7 +117,7 @@ async def main() -> None:
     print("[ltx25] Pod healthcheck:", flush=True)
     print("  " + (await remote_healthcheck(cfg, status)).replace("\n", "\n  "), flush=True)
 
-    print("[ltx25] Rendering s01_sh01 on LTX-2.5 with NO character LoRA (25-step dev)...", flush=True)
+    print(f"[ltx25] Rendering {SHOT_ID} on LTX-2.5 with NO character LoRA (25-step dev)...", flush=True)
     res = await svc.approve_and_render_video(
         project_name=PROJECT_NAME,
         shot_id=SHOT_ID,
