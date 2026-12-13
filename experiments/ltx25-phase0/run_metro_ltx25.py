@@ -44,17 +44,23 @@ ENGINE = "ltx25"
 
 
 async def ensure_ltx25_factory(svc: FactoryService) -> dict:
-    """Reuse an active LTX-2.5 factory, else provision one (SSH-only, gated weights pull)."""
+    """Reuse an active LTX-2.5 pod (waiting for it to finish booting if needed), else provision one."""
     status = await svc.factory_status()
-    if status.get("active") and status.get("tunnel_alive") and status.get("comfy_reachable"):
-        print(f"[ltx25] Reusing active factory pod {status.get('pod_id')} (engine={status.get('engine')}).", flush=True)
+    if status.get("active") and status.get("comfy_reachable"):
+        print(f"[ltx25] Reusing active pod {status.get('pod_id')} (engine={status.get('engine')}).", flush=True)
         return status
 
     if status.get("active"):
-        print("[ltx25] Active pod found but not reachable; attempting factory_attach...", flush=True)
-        attached = await svc.factory_attach()
-        if attached.get("comfy_reachable"):
-            return attached
+        # A pod exists but ComfyUI is not up yet (still pulling the gated stack). Wait for it
+        # instead of re-provisioning (and never terminate it — pod lifecycle rule).
+        print(f"[ltx25] Active pod {status.get('pod_id')} found; waiting for ComfyUI bootstrap...", flush=True)
+        for _ in range(120):  # up to ~60 min
+            attached = await svc.factory_attach()
+            if attached.get("comfy_reachable"):
+                print(f"[ltx25] Pod {attached.get('pod_id')} reachable.", flush=True)
+                return attached
+            await asyncio.sleep(30)
+        raise RuntimeError("Active pod never became reachable; check factory_status / factory_attach.")
 
     print("[ltx25] Provisioning a fresh LTX-2.5 pod (engine=ltx25, >=48GB)...", flush=True)
     up = await svc.factory_up(engine=ENGINE, bootstrap_models=True)

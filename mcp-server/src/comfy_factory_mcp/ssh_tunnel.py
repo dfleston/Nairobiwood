@@ -131,6 +131,7 @@ class SSHTunnelManager:
                 *self._base_ssh_opts(),
                 f"root@{self.ssh_host}",
                 command,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -257,6 +258,7 @@ class SSHTunnelManager:
             self._ssh_cmd_str(),
             *[str(f) for f in files],
             f"root@{self.ssh_host}:{remote_infra}/",
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -288,6 +290,7 @@ class SSHTunnelManager:
                 self._ssh_cmd_str(),
                 src,
                 f"root@{self.ssh_host}:{safe_remote}/",
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -315,6 +318,7 @@ class SSHTunnelManager:
                 self._ssh_cmd_str(),
                 f"root@{self.ssh_host}:{safe_remote}",
                 f"{local_dest}/" if local_dest.is_dir() else str(local_dest),
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

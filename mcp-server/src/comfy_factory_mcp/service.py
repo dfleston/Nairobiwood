@@ -508,14 +508,19 @@ class FactoryService:
         tunnel_alive = SSHTunnelManager.is_pid_alive(state.tunnel_pid)
         if not tunnel_alive:
             if not state.ssh_host:
-                return {
-                    "status": "unresolved",
-                    "message": (
-                        f"Active state tracks pod {state.pod_id} but has no SSH endpoint yet; "
-                        "re-run factory_up or factory_down."
-                    ),
-                    **state.model_dump(),
-                }
+                # Pod was persisted before its SSH endpoint was known (e.g. an interrupted
+                # factory_up). Resolve it now instead of giving up.
+                try:
+                    provider = self._get_provider(state.provider)
+                    ssh_host, ssh_port = await provider.wait_for_ssh_endpoint(state.pod_id)
+                    state.ssh_host, state.ssh_port = ssh_host, ssh_port
+                    save_active_factory_state(state, self.settings)
+                except Exception as exc:  # noqa: BLE001
+                    return {
+                        "status": "unresolved",
+                        "message": f"Active pod {state.pod_id} SSH endpoint not ready yet: {exc}",
+                        **state.model_dump(),
+                    }
             tunnel = SSHTunnelManager(
                 state.ssh_host,
                 state.ssh_port,
