@@ -127,11 +127,20 @@ def _sums_text(root: Path, includes: Iterable[str]) -> tuple[str, int]:
         if not base.exists():
             continue
         for path in sorted(p for p in base.rglob("*") if p.is_file()):
+            if _is_junk(path):
+                continue
             lines.append(f"{_sha256(path)}  {path.relative_to(root).as_posix()}")
     return "\n".join(lines) + ("\n" if lines else ""), len(lines)
 
 
 # --------------------------------------------------------------------------- staging
+
+_JUNK_DIRS = (".thumbs", "clips", "__pycache__")
+
+
+def _is_junk(path: Path) -> bool:
+    return path.name == ".DS_Store" or any(part in _JUNK_DIRS for part in path.parts)
+
 
 def _copy_media(src: Path, dst: Path, exts: set[str]) -> int:
     if not src.exists():
@@ -139,7 +148,7 @@ def _copy_media(src: Path, dst: Path, exts: set[str]) -> int:
     dst.mkdir(parents=True, exist_ok=True)
     n = 0
     for p in sorted(src.rglob("*")):
-        if p.is_file() and p.suffix.lower() in exts:
+        if p.is_file() and p.suffix.lower() in exts and not _is_junk(p):
             shutil.copy2(p, dst / p.name)
             for side in (p.with_suffix(".json"), p.with_suffix(".txt")):  # sidecar annotation
                 if side.exists():
@@ -167,7 +176,10 @@ def stage_refs(
         dst = root / "datasets" / name
         if dst.exists():
             shutil.rmtree(dst)
-        shutil.copytree(Path(src).expanduser(), dst)
+        shutil.copytree(
+            Path(src).expanduser(), dst,
+            ignore=shutil.ignore_patterns(*_JUNK_DIRS, ".DS_Store"),
+        )
         counts["datasets"] += 1
     return counts
 
@@ -193,6 +205,7 @@ def push_refs(
     """Stage (optional) + push ``references/`` and ``datasets/`` to ``<char>-refs``."""
     staged = stage_refs(settings, char, photos=photos, videos=videos, datasets=datasets)
     root = vault_root(settings, char)
+    root.mkdir(parents=True, exist_ok=True)
     sums, n = _sums_text(root, ["references", "datasets"])
     refs_repo, _ = repo_ids(settings, char)
     api = _api(settings, write=True)

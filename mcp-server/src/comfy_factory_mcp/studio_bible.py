@@ -773,6 +773,8 @@ def stage_bible_into_comfy_project(
             ltx_lora_path=ltx_lora_path,
             trigger_word=nw.get("trigger_word") or "",
             flux_trigger_word=nw.get("flux_trigger_word") or "",
+            hf_flux_lora=nw.get("hf_flux_lora") or None,
+            hf_ltx_lora=nw.get("hf_ltx_lora") or None,
             lora_strength=float(nw.get("lora_strength") or 0.85),
             appearance=ch.get("appearance") or "",
             default_wardrobe=ch.get("default_wardrobe") or ch.get("appearance") or "",

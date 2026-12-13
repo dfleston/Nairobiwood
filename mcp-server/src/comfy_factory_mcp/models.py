@@ -41,6 +41,8 @@ class CharacterSpec(BaseModel):
     ltx_lora_path: str | None = None
     trigger_word: str = ""
     flux_trigger_word: str = ""
+    hf_flux_lora: str | None = None
+    hf_ltx_lora: str | None = None
     lora_strength: float = 0.85
     appearance: str = ""
     default_wardrobe: str = ""

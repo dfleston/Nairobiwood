@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import shlex
 import shutil
 import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Literal
@@ -57,9 +60,20 @@ def compute_ltx_shot_frames(duration_sec: float, fps: int = 24) -> int:
     return max(9, math.ceil((raw - 1) / 8) * 8 + 1)
 
 
+# Remote helper: download a character LoRA from a private HF repo INTO pod scratch.
+HF_FETCH_LORA_SCRIPT = '''\
+import os, shutil, sys
+from huggingface_hub import hf_hub_download
+repo, filename, dest = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(os.path.dirname(dest), exist_ok=True)
+p = hf_hub_download(repo_id=repo, filename=filename, token=os.environ.get("HF_TOKEN") or None)
+shutil.copyfile(p, dest)
+print("OK", os.path.getsize(dest))
+'''
+
+
 class ShotDirector:
     """Orchestrates Start/End Keyframe review, Wan 2.2 MoE rendering, and Pause-and-Pivot."""
-
     def __init__(
         self,
         settings: FactorySettings,
@@ -128,13 +142,79 @@ class ShotDirector:
             raise RuntimeError("Cloud GPU factory is not active. Run factory_up first.")
         return self.tunnel
 
+    def _hf_file_size(self, repo: str, filename: str) -> int | None:
+        """Expected byte size of a file in an HF repo (cache verification); None if unknown."""
+        try:
+            from huggingface_hub import HfApi
+        except ImportError:  # pragma: no cover
+            return None
+        try:
+            info = HfApi(token=(self.settings.hf_token or "").strip() or None).repo_info(
+                repo_id=repo, repo_type="model", files_metadata=True
+            )
+            for sib in info.siblings or []:
+                if sib.rfilename == filename and sib.size is not None:
+                    return int(sib.size)
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    async def _fetch_lora_from_hf(self, hf_ref: str, character_name: str) -> str:
+        """Download a character LoRA from a private HF repo ON THE POD and return its ComfyUI rel path.
+
+        ``hf_ref`` is ``"<repo_id>|<filename>"``, e.g.
+        ``"dfleston/nw-leinad-lora|loras/flux1-dev/D_Leston_flux.safetensors"``.
+        The pod's read ``HF_TOKEN`` is staged to scratch for the download and removed afterwards.
+        """
+        tunnel = self._ensure_cloud_ready()
+        if "|" not in hf_ref:
+            raise ValueError(f"hf_lora must be '<repo_id>|<filename>', got {hf_ref!r}")
+        repo, filename = (part.strip() for part in hf_ref.split("|", 1))
+        name = filename.rsplit("/", 1)[-1]
+        cache_subdir = f"session_cache/{character_name}"
+        remote_file = f"/dev/shm/factory_scratch/active_loras/{cache_subdir}/{name}"
+        expected = self._hf_file_size(repo, filename)
+        probe = (
+            await tunnel.run_remote(
+                f"stat -c%s {shlex.quote(remote_file)} 2>/dev/null || echo 0"
+            )
+        ).strip()
+        if expected is not None and probe == str(expected):
+            return f"scratch/{cache_subdir}/{name}"
+        if probe not in ("0", ""):
+            # stale or truncated copy — drop it before re-downloading
+            await tunnel.run_remote(f"rm -f {shlex.quote(remote_file)}")
+
+        staging = "/dev/shm/factory_scratch/_hf_fetch"
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            (tdp / "hf_fetch_lora.py").write_text(HF_FETCH_LORA_SCRIPT, encoding="utf-8")
+            token_file = tdp / ".hf_token"
+            token_file.write_text((self.settings.hf_token or "").strip(), encoding="utf-8")
+            os.chmod(token_file, 0o600)
+            await tunnel.rsync_upload(tdp / "hf_fetch_lora.py", staging)
+            await tunnel.rsync_upload(token_file, staging)
+        cmd = (
+            f"cd {shlex.quote(staging)} && export HF_TOKEN=$(cat .hf_token) && "
+            "PY=/opt/venv/bin/python3; [ -x $PY ] || PY=python3; "
+            f"$PY hf_fetch_lora.py {shlex.quote(repo)} {shlex.quote(filename)} {shlex.quote(remote_file)}; "
+            "rc=$?; rm -f .hf_token; exit $rc"
+        )
+        out = await tunnel.run_remote(cmd)
+        if "OK" not in out:
+            raise RuntimeError(f"HF LoRA fetch failed for {hf_ref}: {out.strip()[:300]}")
+        return f"scratch/{cache_subdir}/{name}"
+
     async def _upload_character_lora(
         self,
         character_name: str,
         kind: Literal["flux", "wan22", "ltx23"],
         scratch_tag: str,
         explicit_lora_path: str | None = None,
+        hf_ref: str | None = None,
     ) -> str:
+        if hf_ref:
+            return await self._fetch_lora_from_hf(hf_ref, character_name)
         tunnel = self._ensure_cloud_ready()
         local_lora: Path | None = None
         if explicit_lora_path:
@@ -383,7 +463,14 @@ class ShotDirector:
                 last_idx = max(0, int(info["frame_count"]) - 1)
                 extract_single_frame(prev_master, last_idx, start_local)
 
-            lora_rel = await self._upload_character_lora(character_name, "flux", scratch_tag)
+            hf_flux = (
+                next((c.hf_flux_lora for c in existing_manifest.characters if c.hf_flux_lora), None)
+                if existing_manifest is not None
+                else None
+            )
+            lora_rel = await self._upload_character_lora(
+                character_name, "flux", scratch_tag, hf_ref=hf_flux
+            )
             workflow, node_map = self.comfy.load_workflow_and_map("wan22_keyframes")
             patched = self.comfy.patch_workflow(
                 workflow,
@@ -508,7 +595,10 @@ class ShotDirector:
             active_prompt = base_prompt
 
         try:
-            lora_rel = await self._upload_character_lora(manifest.character_name, "flux", scratch_tag)
+            hf_flux = next((c.hf_flux_lora for c in manifest.characters if c.hf_flux_lora), None)
+            lora_rel = await self._upload_character_lora(
+                manifest.character_name, "flux", scratch_tag, hf_ref=hf_flux
+            )
             if (mask_image_path or mask_target_text) and target_path.exists():
                 await tunnel.rsync_upload(target_path, remote_renders)
                 mask_rel = f"scratch/{scratch_tag}/unused_mask.png"
@@ -736,11 +826,13 @@ class ShotDirector:
 
             if active_engine == "ltx23":
                 explicit_lora = next((c.ltx_lora_path for c in manifest.characters if c.ltx_lora_path), None)
+                hf_ltx = next((c.hf_ltx_lora for c in manifest.characters if c.hf_ltx_lora), None)
                 lora_rel = await self._upload_character_lora(
                     manifest.character_name,
                     "ltx23",
                     scratch_tag,
                     explicit_lora_path=explicit_lora,
+                    hf_ref=hf_ltx,
                 )
                 has_end_frame = bool(
                     manifest.keyframes.end_frame_path and Path(manifest.keyframes.end_frame_path).exists()

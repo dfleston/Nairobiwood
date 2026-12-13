@@ -58,3 +58,22 @@ async def test_character_lora_uploads_once_then_hits_session_cache(tmp_path: Pat
     rel_second = await director._upload_character_lora("elena", "ltx23", "kf_shot_02")
     assert rel_second == rel_first, "second call must resolve to the same cached remote path"
     assert len(tunnel.uploads) == 1, "second call must NOT re-upload (session cache hit)"
+
+
+async def test_upload_character_lora_delegates_when_hf_ref_given(tmp_path: Path, monkeypatch) -> None:
+    """When an hf_ref is supplied, resolution delegates to the HF fetch (no local path lookup)."""
+    workflows_dir = Path(__file__).resolve().parents[2] / "workflows"
+    settings = FactorySettings(factory_data_dir=tmp_path / "factory")
+    ensure_data_dirs(settings)
+    director = ShotDirector(settings, ComfyUIClient(workflows_dir), tunnel=None)  # type: ignore[arg-type]
+
+    seen: dict[str, str] = {}
+
+    async def fake_fetch(self, hf_ref: str, character_name: str) -> str:  # noqa: ANN001
+        seen["ref"], seen["char"] = hf_ref, character_name
+        return f"scratch/session_cache/{character_name}/x.safetensors"
+
+    monkeypatch.setattr(ShotDirector, "_fetch_lora_from_hf", fake_fetch)
+    rel = await director._upload_character_lora("D_Leston", "flux", "tag", hf_ref="repo|file.safetensors")
+    assert seen == {"ref": "repo|file.safetensors", "char": "D_Leston"}
+    assert rel == "scratch/session_cache/D_Leston/x.safetensors"
