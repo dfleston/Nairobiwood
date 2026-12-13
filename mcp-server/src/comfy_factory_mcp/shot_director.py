@@ -316,6 +316,46 @@ class ShotDirector:
         patched.pop(node_id, None)
 
     @staticmethod
+    def _summarize_workflow(patched: dict[str, Any]) -> dict[str, Any]:
+        """Read the executed graph back into a compact, human-readable parameter map."""
+        def inp(node_id: str, key: str) -> Any:
+            return (patched.get(node_id, {}).get("inputs") or {}).get(key)
+
+        classes = [n.get("class_type") for n in patched.values()]
+        return {
+            "node_count": len(patched),
+            "unet": inp("1", "unet_name"),
+            "clip": inp("4", "clip_name") or inp("4", "clip_name1"),
+            "vae_video": inp("5", "vae_name"),
+            "vae_audio": inp("6", "vae_name"),
+            "frames": inp("14", "length"),
+            "width_stage1": inp("14", "width"),
+            "height_stage1": inp("14", "height"),
+            "steps_stage1": inp("20", "steps"),
+            "cfg_stage1": inp("21", "cfg"),
+            "seed_stage1": inp("18", "noise_seed"),
+            "distilled_lora": inp("2", "lora_name"),
+            "character_lora": inp("3", "lora_name"),
+            "ic_lora": inp("301", "lora_name"),
+            "vram_unload_node": "950" in patched,
+            "classes": sorted({c for c in classes if c}),
+        }
+
+    @staticmethod
+    def _register_render(sdir: Path, params: dict[str, Any], graph: dict[str, Any]) -> None:
+        """Test-phase: persist the exact parameters + executed graph next to the shot.
+
+        Writes ``<shot>/workflow_executed.json`` (the graph) and appends a line to
+        ``<shot>/render_log.jsonl`` (the parameters), so every run is inspectable.
+        """
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "workflow_executed.json").write_text(
+            json.dumps(graph, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        with (sdir / "render_log.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(params, ensure_ascii=False) + "\n")
+
+    @staticmethod
     def _bypass_ltx_end_guides(patched: dict[str, Any]) -> None:
         """Remove Stage-1/Stage-2 End LTXVAddGuide nodes (40, 41) and End LoadImage (9) when single-frame."""
         remap = {"40": "17", "41": "26"}
@@ -985,6 +1025,41 @@ class ShotDirector:
                         patched["20"]["inputs"]["negative"] = ["17", 1]
                     for fun_nid in ("14", "15", "16", "18"):
                         patched.pop(fun_nid, None)
+
+            # Test-phase registry: persist the exact workflow parameters + the executed graph
+            # (also copied to the pod so it is inspectable from ComfyUI's Workflows list).
+            render_params: dict[str, Any] = {
+                "engine": active_engine,
+                "render_run_id": scratch_tag,
+                "submitted_at": utc_now_iso(),
+                "project_name": project_name,
+                "shot_id": shot_id,
+                "duration_sec": effective_duration,
+                "fps": 24,
+                "seed": active_seed,
+                "lora_loaded": load_character_lora,
+                "prompt": active_prompt,
+                "negative_prompt": manifest.negative_prompt,
+                "spoken_text": active_spoken or None,
+                "audio_cue": active_cue or None,
+                "graph": self._summarize_workflow(patched),
+            }
+            self._register_render(sdir, render_params, patched)
+            manifest.render_params = render_params
+            if hasattr(tunnel, "run_remote"):
+                try:
+                    import base64
+
+                    remote_wf = f"/opt/ComfyUI/user/default/workflows/{scratch_tag}.json"
+                    b64 = base64.b64encode(
+                        json.dumps(patched, ensure_ascii=False).encode("utf-8")
+                    ).decode("ascii")
+                    await tunnel.run_remote(
+                        f"mkdir -p /opt/ComfyUI/user/default/workflows && "
+                        f"printf %s {b64} | base64 -d > {remote_wf}"
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             await self.comfy.queue_and_wait(patched)
             if active_engine in ("ltx23", "ltx25") and hasattr(tunnel, "run_remote"):
                 m_remote = (

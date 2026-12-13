@@ -347,6 +347,16 @@ async def test_ltx25_render_without_character_lora(tmp_path: Path) -> None:
     assert rendered.rendered_at is not None
     assert rendered.render_run_id and rendered.render_run_id.startswith("vid_")
 
+    # Test-phase registry: parameters + executed graph are persisted next to the shot
+    assert rendered.render_params is not None
+    assert (
+        rendered.render_params["graph"]["unet"]
+        == "ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors"
+    )
+    shot_dir = director.shot_dir("ltx25_test", "sh01")
+    assert (shot_dir / "workflow_executed.json").exists()
+    assert (shot_dir / "render_log.jsonl").read_text(encoding="utf-8").strip()
+
     wf = comfy.queued[-1]
     # LTX-2.5 loaders (transformer + Gemma-4 CLIPLoader type=ltxv)
     assert wf["1"]["inputs"]["unet_name"] == "ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors"

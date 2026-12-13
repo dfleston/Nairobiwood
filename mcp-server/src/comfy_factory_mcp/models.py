@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -144,6 +144,9 @@ class ShotManifest(BaseModel):
     rendered_at: str | None = None
     render_engine: Literal["wan22", "ltx23", "ltx25"] | None = None
     render_run_id: str | None = None
+    # Exact parameters of the executed workflow (test-phase registry; also appended to
+    # <shot>/render_log.jsonl and the graph saved to <shot>/workflow_executed.json).
+    render_params: dict[str, Any] | None = None
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
 

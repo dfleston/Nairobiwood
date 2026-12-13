@@ -2,7 +2,7 @@
   "900": {
     "class_type": "MarkdownNote",
     "inputs": {
-      "text": "### LTX-2.5 Video From Approved Keyframes (Joint Audio-Video FLF2V Two-Stage)\n**Purpose:** Animates an approved FLUX Start Keyframe (and optional Kontext End Keyframe) via dual `LTXVAddGuide` (`frame_idx=0` @ `1.0` + `frame_idx=-1` @ `0.80`) + `LTXVCropGuides` + synchronized 48 kHz stereo audio.\n\n- **Node `2` (Distilled LoRA) vs. Node `20` (`LTXVScheduler`):** Default Hero mode bypasses Node `2` (`use_fast_distill_lora=False`) and runs `steps=25`, `cfg=3.0` on full `dev`. Fast blocking uses Distilled LoRA `0.6`, `steps=8`, `cfg=1.0`.\n- **Node `3` (Character LoRA) & Node `301` (Optional IC-LoRA):** Applies Character LoRA + optional Pose/Union `IC-LoRA` cleanly without `Best_FaceID_CharacterSheet` collision. Include `<trigger>` in Node `11`!\n- **Nodes `24` & `34` (`LTXVCropGuides`) + Node `35` (`LTXVTiledVAEDecode`):** Strips guide latents before 2x upscale and before `float32` 2×2 tiled decode so 48 GB GPUs never OOM and 16-bit FFV1 output never overflows."
+      "text": "### LTX-2.5 Video From Approved Keyframes (Joint Audio-Video FLF2V Two-Stage)\n**Purpose:** Animates an approved FLUX Start Keyframe (and optional Kontext End Keyframe) via dual `LTXVAddGuide` (`frame_idx=0` @ `1.0` + `frame_idx=-1` @ `0.80`) + `LTXVCropGuides` + synchronized 48 kHz stereo audio.\n\n- **Node `2` (Distilled LoRA) vs. Node `20` (`LTXVScheduler`):** Default Hero mode bypasses Node `2` (`use_fast_distill_lora=False`) and runs `steps=25`, `cfg=3.0` on full `dev`. Fast blocking uses Distilled LoRA `0.6`, `steps=8`, `cfg=1.0`.\n- **Node `3` (Character LoRA) & Node `301` (Optional IC-LoRA):** Applies Character LoRA + optional Pose/Union `IC-LoRA` cleanly without `Best_FaceID_CharacterSheet` collision. Include `<trigger>` in Node `11`!\n- **Nodes `24` & `34` (`LTXVCropGuides`) + Node `35` (`LTXVTiledVAEDecode`):** Strips guide latents before 2x upscale and before `float32` 2×2 tiled decode so 48 GB GPUs never OOM and 16-bit FFV1 output never overflows.\n\n- **Runtime overrides (orchestrator):** for I2V / 25-step dev / no-LoRA runs, `ShotDirector` bypasses node `2` (distilled), nodes `9`/`40`/`41` (end-frame guide, when the shot has no End Frame), node `301` (IC-LoRA, unless supplied) and node `3` (character LoRA, when none is loaded); it sets nodes `14`/`15` length from the shot duration (8k+1) and writes the executed graph + parameters to `<shot>/workflow_executed.json` and `<shot>/render_log.jsonl`. The template's own defaults are placeholders."
     },
     "_meta": {
       "title": "📖 READ FIRST — LTX-2.5 Keyframe-to-AV FLF2V Pipeline",
@@ -57,12 +57,12 @@
         "3",
         0
       ],
-      "lora_name": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
+      "lora_name": "optional_ic_lora.safetensors",
       "strength_model": 0.85
     },
     "_meta": {
-      "title": "[301] Optional LTX-2.5 IC-LoRA Union/Pose Control",
-      "description": "Layers optional IC-LoRA structural/choreography guidance alongside the character LoRA; bypassed when omitted."
+      "title": "[301] Optional IC-LoRA (bypassed unless the orchestrator supplies one)",
+      "description": "Placeholder slot for an optional IC-LoRA (e.g. union/pose control). ShotDirector bypasses this node entirely unless an ic_lora_name is provided — do not wire a spatial-upscaler IC-LoRA here."
     }
   },
   "4": {

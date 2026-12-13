@@ -128,6 +128,7 @@ async def main() -> None:
         project_name=PROJECT_NAME,
         shot_id=SHOT_ID,
         engine=ENGINE,
+        duration_sec=duration_sec,   # match the bible's shot duration (frame count = 8k+1)
         use_fast_distill_lora=False,
         load_character_lora=False,   # <-- no LoRA for this test
         unload_models=True,

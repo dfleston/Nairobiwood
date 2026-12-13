@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from comfy_factory_mcp.cloud_providers import save_active_factory_state
 from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs
 from comfy_factory_mcp.models import ActiveFactoryState
@@ -26,7 +28,9 @@ async def test_factory_attach_is_idle_without_active_state(tmp_path: Path) -> No
     assert res["status"] == "idle"
 
 
-async def test_factory_attach_unresolved_when_ssh_endpoint_missing(tmp_path: Path) -> None:
+async def test_factory_attach_unresolved_when_ssh_endpoint_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings = _settings(tmp_path)
     # A pod was provisioned but its SSH endpoint was never resolved (interrupted factory_up).
     save_active_factory_state(
@@ -43,6 +47,14 @@ async def test_factory_attach_unresolved_when_ssh_endpoint_missing(tmp_path: Pat
         settings,
     )
     svc = FactoryService(settings=settings)
+
+    class _NoEndpointProvider:
+        async def wait_for_ssh_endpoint(self, pod_id: str) -> tuple[str, int]:
+            raise RuntimeError("SSH endpoint not ready")
+
+    # Never hit the real Vast.ai API from a unit test.
+    monkeypatch.setattr(svc, "_get_provider", lambda _p: _NoEndpointProvider())
+
     res = await svc.factory_attach()
     assert res["status"] == "unresolved"
     assert res["pod_id"] == "pod_interrupted"

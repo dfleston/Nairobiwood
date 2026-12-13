@@ -35,7 +35,7 @@ def probe_media_info(media_path: Path) -> dict[str, float | int | str]:
         "json",
         str(media_path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL)
     payload = json.loads(res.stdout)
     streams = payload.get("streams") or []
     video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
@@ -71,7 +71,7 @@ def probe_media_info(media_path: Path) -> dict[str, float | int | str]:
             "default=noprint_wrappers=1:nokey=1",
             str(media_path),
         ]
-        count_out = subprocess.run(count_cmd, capture_output=True, text=True, check=True).stdout.strip()
+        count_out = subprocess.run(count_cmd, capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout.strip()
         frame_count = int(count_out) if count_out.isdigit() else 0
 
     return {
@@ -101,7 +101,7 @@ def extract_single_frame(video_path: Path, frame_index: int, output_png: Path) -
         "1",
         str(output_png),
     ]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
     if not output_png.exists():
         raise RuntimeError(f"Failed to extract frame {frame_index} from {video_path}")
     return output_png
@@ -125,6 +125,7 @@ def _has_audio_stream(media_path: Path) -> bool:
         ],
         capture_output=True,
         text=True,
+        stdin=subprocess.DEVNULL,
     )
     return bool(res.stdout.strip())
 
@@ -151,7 +152,7 @@ def slice_lossless_prefix(video_path: Path, end_frame_exclusive: int, output_mkv
     else:
         cmd.append("-an")
     cmd.append(str(output_mkv))
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
     return output_mkv
 
 
@@ -172,7 +173,7 @@ def slice_lossless_tail(video_path: Path, start_frame: int, output_mkv: Path) ->
         "-an",
         str(output_mkv),
     ]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
     return output_mkv
 
 
@@ -236,7 +237,7 @@ def concat_prefix_and_tail(
             "ffv1",
             str(output_master_mkv),
         ]
-    subprocess.run(cmd_master, check=True)
+    subprocess.run(cmd_master, check=True, stdin=subprocess.DEVNULL)
 
     cmd_preview = [
         FFMPEG_BIN,
@@ -276,7 +277,7 @@ def concat_prefix_and_tail(
             str(output_preview_mp4),
         ]
     )
-    subprocess.run(cmd_preview, check=True)
+    subprocess.run(cmd_preview, check=True, stdin=subprocess.DEVNULL)
     return output_master_mkv, output_preview_mp4
 
 
