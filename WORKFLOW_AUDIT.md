@@ -1,5 +1,29 @@
 # Nairobiwood Workflow Complexity & Friction Audit
 
+### [2026-12-13] - LTX-2.3 45 GiB L40S OOM: Workflow-Level Gemma-3 Unload (Lever 1b) *(Resolved)*
+- **Context:** Re-running the metro-encounter `s01_sh01` LTX-2.3 joint-AV render on a RunPod `L40S`
+  (`46068 MiB` = 45.0 GiB ECC) OOM'd inside `SamplerCustomAdvanced`:
+  `ERROR lora diffusion_model.transformer_blocks.N.audio_attn1.to_q.weight Allocation on device`.
+- **Root cause:** The 2026-11-28 fix (`--reserve-vram 14` baked into the image) was **lost when
+  `ghcr.io/dfleston/nairobiwood-ltx23` was rebuilt on 2026-11-29 to add FLUX weights**. Verified live:
+  the container now launches `main.py --listen 127.0.0.1 --port 8188 --disable-metadata` with **no
+  VRAM reservation**, so the ~14.8 GB Gemma-3 encoder stays resident while the 22B transformer
+  (~23.5 GB + ~5.2 GB LoRAs) loads.
+- **Resolved (durable, workflow-level):** Added node `950` (`KJNodes/VRAM_Debug`) to
+  `workflows/ltx23_video_from_keyframes_pipeline.json` with `empty_cache` / `gc_collect` /
+  `unload_all_models = true`, wired into the Stage-1 conditioning path
+  (`LTXVAddGuide(40).positive -> 950.any_input -> CFGGuider(21).positive`) so ComfyUI unloads *after*
+  text encoding and *before* the sampler loads the 22B. Measured on the pod: free VRAM
+  `30.13 GB -> 47.09 GB` (**16.96 GB freed**); render completed with no OOM
+  (`Prompt executed in 80.24 seconds`), producing a 49-frame 1280x720 FFV1 master + FLAC 48 kHz stereo.
+- **Why this beats the entrypoint flag:** it travels with the workflow, so it survives container
+  rebuilds, image swaps and provider changes, and needs no image rebuild.
+- **Tests:** `tests/test_ltx23_oom_unload_node.py` (node presence, unload flags, trigger wiring,
+  ordering, node-map entry, UI-strip survival, graph sanity).
+- **Suggested Simplification:** Re-add `--reserve-vram 14` to `entrypoint.sh` in image CI as defence in
+  depth, and pin entrypoint launch flags with a build-time assertion so they cannot be silently dropped.
+
+
 ### [2026-12-13] - Track A Hardening: Tunnel-Before-Bootstrap & `factory_attach` Recovery *(Resolved)*
 - **Context:** Executing Track A recommendation 5 (harden `factory_up`) from `migration.md`.
 - **Resolved:** `FactoryService.factory_up` now opens the SSH tunnel **before** the long remote model

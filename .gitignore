@@ -46,4 +46,7 @@ mcp-app/node_modules/
 tmp/
 scratch/
 
+# Editor / shell scratch artifacts
+session_comments*
+
 .env.local

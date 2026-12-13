@@ -148,5 +148,11 @@
     "input_key": "filename_prefix",
     "type": "string",
     "description": "Output filename prefix for lossless FFV1 MKV master"
+  },
+  "vram_unload_before_sampler": {
+    "node_id": "950",
+    "input_key": "unload_all_models",
+    "type": "bool",
+    "description": "Lever 1b: free Gemma-3 text encoder + cached models before the Stage-1 sampler loads the LTX-2.3 22B transformer (prevents 45 GiB OOM). true = free, false = keep resident."
   }
 }

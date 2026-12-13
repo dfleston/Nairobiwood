@@ -211,6 +211,19 @@
       "description": "Anchors the final frame onto the Kontext End Keyframe; bypassed when no End Frame exists."
     }
   },
+  "950": {
+    "class_type": "VRAM_Debug",
+    "inputs": {
+      "empty_cache": true,
+      "gc_collect": true,
+      "unload_all_models": true,
+      "any_input": ["40", 0]
+    },
+    "_meta": {
+      "title": "[950] Unload Gemma-3 Before LTX 22B Loads (Lever 1b)",
+      "description": "Frees the 14.8 GB Gemma-3 text encoder + cached VAEs after text encoding and before the Stage-1 sampler loads the 22B transformer. any_output passes the Stage-1 positive conditioning through unchanged, forcing this node to run before nodes 21/22. Set unload_all_models=false to disable."
+    }
+  },
   "16": {
     "class_type": "LTXVConcatAVLatent",
     "inputs": {
@@ -261,7 +274,7 @@
     "class_type": "CFGGuider",
     "inputs": {
       "model": ["301", 0],
-      "positive": ["40", 0],
+      "positive": ["950", 0],
       "negative": ["40", 1],
       "cfg": 3.0
     },
