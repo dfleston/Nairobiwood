@@ -99,7 +99,7 @@
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
       "model": ["7", 0],
-      "lora_name": "wan2.2_i2v_lightx2v_4step_lora.safetensors",
+      "lora_name": "wan2.2_i2v_lightx2v_4step_high_noise_lora.safetensors",
       "strength_model": 0.0
     },
     "_meta": {

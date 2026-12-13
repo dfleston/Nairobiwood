@@ -1,0 +1,32 @@
+{
+  "title": "DLeston and Leinad Characters",
+  "project_name": "dl_leinad_project",
+  "scenes": [],
+  "characters": [
+    {
+      "id": "char_dl_leston",
+      "name": "DLeston",
+      "description": "Cyberpunk hacker with neon sunglasses and digital circuit patterns",
+      "lora_model": "dl_leston_flux_lora",
+      "trigger_word": "dl_leston_style",
+      "appearance": "Cyberpunk hacker with neon sunglasses, wearing a worn leather jacket with digital circuit patterns, determined expression",
+      "default_wardrobe": "cyberpunk hacker attire with leather jacket and neon accessories"
+    },
+    {
+      "id": "char_leinad",
+      "name": "Leinad",
+      "description": "Mysterious rogue with dark hood and intricate tattoos",
+      "lora_model": "leinad_flux_lora",
+      "trigger_word": "leinad_style",
+      "appearance": "Mysterious rogue with dark hood, intricate tattoos on visible skin, holding a glowing data crystal, intense gaze",
+      "default_wardrobe": "dark hooded cloak with tech accessories and data crystal"
+    }
+  ],
+  "settings": {
+    "style": "cyberpunk noir",
+    "lighting": "neon glow with dramatic shadows",
+    "color_scheme": "neon blues, purples, and blacks",
+    "resolution": "1080p",
+    "fps": "24"
+  }
+}

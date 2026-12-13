@@ -107,8 +107,30 @@ def extract_single_frame(video_path: Path, frame_index: int, output_png: Path) -
     return output_png
 
 
+def _has_audio_stream(media_path: Path) -> bool:
+    if not media_path.exists():
+        return False
+    res = subprocess.run(
+        [
+            FFPROBE_BIN,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            str(media_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return bool(res.stdout.strip())
+
+
 def slice_lossless_prefix(video_path: Path, end_frame_exclusive: int, output_mkv: Path) -> Path:
-    """Cache frames 0..(K-1) as lossless FFV1 .mkv to prevent generational compression drift."""
+    """Cache frames 0..(K-1) as lossless FFV1 .mkv (preserving audio if present)."""
     output_mkv.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         FFMPEG_BIN,
@@ -121,9 +143,14 @@ def slice_lossless_prefix(video_path: Path, end_frame_exclusive: int, output_mkv
         str(end_frame_exclusive),
         "-c:v",
         "ffv1",
-        "-an",
-        str(output_mkv),
     ]
+    if _has_audio_stream(video_path):
+        fps = float(probe_media_info(video_path).get("fps") or 24.0)
+        dur = end_frame_exclusive / max(fps, 1.0)
+        cmd.extend(["-t", f"{dur:.6f}", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"])
+    else:
+        cmd.append("-an")
+    cmd.append(str(output_mkv))
     subprocess.run(cmd, check=True)
     return output_mkv
 
@@ -162,24 +189,53 @@ def concat_prefix_and_tail(
     output_master_mkv.parent.mkdir(parents=True, exist_ok=True)
     output_preview_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    filter_complex = "[0:v]setpts=PTS-STARTPTS[v0];[1:v]setpts=PTS-STARTPTS[v1];[v0][v1]concat=n=2:v=1:a=0[vout]"
-    cmd_master = [
-        FFMPEG_BIN,
-        "-y",
-        "-v",
-        "error",
-        "-i",
-        str(prefix_mkv),
-        "-i",
-        str(tail_video),
-        "-filter_complex",
-        filter_complex,
-        "-map",
-        "[vout]",
-        "-c:v",
-        "ffv1",
-        str(output_master_mkv),
-    ]
+    concat_av = audio_wav_path is None and _has_audio_stream(prefix_mkv) and _has_audio_stream(tail_video)
+    if concat_av:
+        filter_complex = (
+            "[0:v]setpts=PTS-STARTPTS[v0];[0:a]aresample=48000,asetpts=PTS-STARTPTS[a0];"
+            "[1:v]setpts=PTS-STARTPTS[v1];[1:a]aresample=48000,asetpts=PTS-STARTPTS[a1];"
+            "[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]"
+        )
+        cmd_master = [
+            FFMPEG_BIN,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(prefix_mkv),
+            "-i",
+            str(tail_video),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "pcm_s16le",
+            str(output_master_mkv),
+        ]
+    else:
+        filter_complex = "[0:v]setpts=PTS-STARTPTS[v0];[1:v]setpts=PTS-STARTPTS[v1];[v0][v1]concat=n=2:v=1:a=0[vout]"
+        cmd_master = [
+            FFMPEG_BIN,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(prefix_mkv),
+            "-i",
+            str(tail_video),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-c:v",
+            "ffv1",
+            str(output_master_mkv),
+        ]
     subprocess.run(cmd_master, check=True)
 
     cmd_preview = [
@@ -207,6 +263,8 @@ def concat_prefix_and_tail(
                 "-shortest",
             ]
         )
+    elif concat_av:
+        cmd_preview.extend(["-c:a", "aac", "-b:a", "192k"])
     cmd_preview.extend(
         [
             "-c:v",

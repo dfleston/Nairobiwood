@@ -142,10 +142,8 @@ fi
 mkdir -p "$SCRATCH_ROOT"/{datasets,active_loras,temp_renders,branches,jobs}
 chmod -R 700 "$SCRATCH_ROOT"
 
-mkdir -p /opt/ComfyUI/models/loras /opt/ComfyUI/input /opt/ComfyUI/output
+mkdir -p /opt/ComfyUI/models/loras /opt/ComfyUI/input/scratch /opt/ComfyUI/output/scratch
 ln -sfn "$SCRATCH_ROOT/active_loras" /opt/ComfyUI/models/loras/scratch
-ln -sfn "$SCRATCH_ROOT/temp_renders" /opt/ComfyUI/input/scratch
-ln -sfn "$SCRATCH_ROOT/temp_renders" /opt/ComfyUI/output/scratch
 
 for sub in diffusion_models text_encoders vae loras sam2 controlnet depthanything latentsync mmaudio rife LLM; do
   mkdir -p "$MODELS_ROOT/$sub" "/opt/ComfyUI/models/$sub"

@@ -202,6 +202,10 @@ async def test_master_portrait_kontext_anchoring_and_edit_suggestion_rebuild(tmp
     )
     assert rendered.keyframes.approved is True
     assert rendered.keyframes.status == "approved"
+    assert rendered.engine == "ltx23"
     assert rendered.video_motion_prompt == "Slow low-angle hero arc around Leinad as he speaks calmly"
     vid_wf = comfy.queued[-1]
-    assert vid_wf["5"]["inputs"]["text"] == "Slow low-angle hero arc around Leinad as he speaks calmly"
+    assert vid_wf["11"]["inputs"]["text"].startswith(
+        "Slow low-angle hero arc around Leinad as he speaks calmly"
+    )
+    assert 'Speaking clearly: "I am the signal."' in vid_wf["11"]["inputs"]["text"]

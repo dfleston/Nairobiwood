@@ -19,23 +19,30 @@ if ! pgrep -x sshd >/dev/null 2>&1; then
 fi
 
 echo "=============================================="
-echo "   Nairobiwood LTX-2.3 + FaceID Phase 0 Pod   "
+echo "   Nairobiwood LTX-2.3 + AI Toolkit Phase 0   "
 echo "=============================================="
-python3 -c "import torch; print('PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda, 'Avail:', torch.cuda.is_available())" || true
+python3 -c "import torch; print('ComfyUI PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda, 'Avail:', torch.cuda.is_available())" || true
+if [[ -x /opt/ai-toolkit/.venv/bin/python ]]; then
+  /opt/ai-toolkit/.venv/bin/python -c "import torch; print('AI Toolkit PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda, 'Avail:', torch.cuda.is_available())" || true
+fi
 
-# 2. Bootstrap LTX-2.3 FP8 + Best-Face-ID weights and launch ComfyUI in background
-# Keep PID 1 (and sshd) alive on failure so logs can be inspected before teardown.
-(
-  set -euo pipefail
-  /opt/bootstrap_ltx23.sh > /tmp/bootstrap_ltx23.log 2>&1
-  cd /opt/ComfyUI
-  exec /opt/venv/bin/python3 /opt/ComfyUI/main.py --listen 127.0.0.1 --port 8188 --disable-metadata > /tmp/comfyui.log 2>&1
-) &
-CHILD_PID=$!
+# 2. Start AI Toolkit UI (:8675 loopback) and optional ComfyUI (:8188 loopback)
+if [[ -x /opt/start_ltx23_services.sh ]]; then
+  /opt/start_ltx23_services.sh || {
+    echo "[entrypoint] Service supervisor failed; keeping SSH open for diagnostics." >&2
+  }
+else
+  (
+    set -euo pipefail
+    /opt/bootstrap_ltx23.sh > /tmp/bootstrap_ltx23.log 2>&1
+    cd /opt/ComfyUI
+    exec /opt/venv/bin/python3 /opt/ComfyUI/main.py --listen 127.0.0.1 --port 8188 --disable-metadata --reserve-vram 14 > /tmp/comfyui.log 2>&1
+  ) &
+fi
 
-trap 'kill -TERM "$CHILD_PID" 2>/dev/null || true' TERM INT
-wait "$CHILD_PID" || {
-  echo "[entrypoint] Bootstrap or ComfyUI exited early; keeping SSH open for diagnostics." >&2
-  sleep 600
-}
-
+# Keep PID 1 alive cleanly with signal forwarding
+trap 'exit 0' TERM INT
+while true; do
+  sleep 30 &
+  wait $!
+done

@@ -27,11 +27,16 @@ async def test_mcp_server_registers_ui_resource_and_app_only_tools(tmp_path: Pat
     assert "OK" in contents[0].content
 
     tools = {t.name: t for t in await mcp.list_tools()}
+    assert "factory_init" in tools
+    assert "prepare_training_videos" in tools
     assert "open_director_studio" in tools
     assert tools["open_director_studio"].meta["com.google.antigravity/ui"]["entrypoints"][0]["type"] == "aux_pane"
     assert tools["generate_shot_keyframes"].meta == {"ui": {"resourceUri": APP_URI}}
     assert tools["app_get_media_data_url"].meta == {"ui": {"visibility": ["app"]}}
     assert tools["app_save_painted_mask"].meta == {"ui": {"visibility": ["app"]}}
+
+    prompts = {p.name: p for p in await mcp.list_prompts()}
+    assert "factory_init" in prompts
 
 
 def test_web_studio_serves_html_tools_and_blocks_media_traversal(tmp_path: Path) -> None:
@@ -56,6 +61,13 @@ def test_web_studio_serves_html_tools_and_blocks_media_traversal(tmp_path: Path)
     status_resp = client.post("/api/tool/factory_status", json={})
     assert status_resp.status_code == 200
     assert status_resp.json()["structuredContent"]["active"] is False
+
+    init_resp = client.post(
+        "/api/tool/factory_init",
+        json={"shorthand": "3, A, A4, project=pilot, 5s", "confirm": False},
+    )
+    assert init_resp.status_code == 200
+    assert init_resp.json()["structuredContent"]["last_action"]["status"] == "preflight_ready"
 
     state_resp = client.post("/api/tool/app_get_studio_state", json={})
     assert state_resp.status_code == 200

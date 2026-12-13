@@ -1,4 +1,4 @@
-"""Async detached LoRA training orchestrator (Qwen2.5-VL + ai-toolkit + musubi-tuner)."""
+"""Async detached LoRA training orchestrator (agent/user .txt captions + ai-toolkit FLUX/Wan2.2 + ltx-trainer LTX-2.3)."""
 
 from __future__ import annotations
 
@@ -65,8 +65,10 @@ class LoRATrainer:
         remote_job_dir: str,
         train_flux: bool,
         train_wan22: bool,
+        train_ltx23: bool = True,
         flux_steps: int = 2500,
         wan22_steps: int = 2500,
+        ltx23_steps: int = 1500,
         flux_base_model: str = "unsloth/FLUX.1-dev",
         wan22_base_model: str = "ai-toolkit/Wan2.2-I2V-A14B-Diffusers-bf16",
     ) -> str:
@@ -74,8 +76,10 @@ class LoRATrainer:
         status_file = f"{remote_job_dir}/status.json"
         flux_cfg = f"{remote_job_dir}/flux_config.yaml"
         wan_cfg = f"{remote_job_dir}/wan22_config.yaml"
+        ltx_cfg = f"{remote_job_dir}/ltx23_config.yaml"
         flux_name = f"{character_name}_flux"
         wan_name = f"{character_name}_wan22"
+        ltx_name = f"{character_name}_ltx23"
 
         return f"""#!/usr/bin/env bash
 set -euo pipefail
@@ -321,6 +325,131 @@ YAML_WAN
   done
 fi
 
+if [ "{1 if train_ltx23 else 0}" = "1" ]; then
+  write_status "running" "training_ltx23_lora" 80 "null"
+  export PATH="/opt/venv/bin:$HOME/.local/bin:$PATH"
+  if ! command -v uv >/dev/null 2>&1; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="/opt/venv/bin:$HOME/.local/bin:$PATH"
+  fi
+  if [ ! -d /opt/LTX-2/.git ]; then
+    git clone --depth 1 https://github.com/Lightricks/LTX-2.git /opt/LTX-2
+  fi
+  (cd /opt/LTX-2 && uv sync)
+  mkdir -p /workspace/models {shlex.quote(remote_job_dir)}/ltx23_precomputed {shlex.quote(remote_job_dir)}/ltx23_out
+  (cd /opt/LTX-2 && uv run python - <<'PY_MODELS'
+from huggingface_hub import hf_hub_download, snapshot_download
+import os
+os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+if not os.path.exists("/workspace/models/ltx-2.3-22b-dev.safetensors"):
+    hf_hub_download(repo_id="Lightricks/LTX-2.3", filename="ltx-2.3-22b-dev.safetensors", local_dir="/workspace/models")
+if not os.path.exists("/workspace/models/gemma-3-12b-it/config.json"):
+    snapshot_download(repo_id="unsloth/gemma-3-12b-it", local_dir="/workspace/models/gemma-3-12b-it")
+PY_MODELS
+)
+  python3 - <<'PY_DS'
+import glob, json, os
+dataset_dir = {remote_dataset_dir!r}
+trigger = {trigger_word!r}
+entries = []
+for p in sorted(glob.glob(os.path.join(dataset_dir, "*.*"))):
+    if not p.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        continue
+    if os.path.basename(p).lower().startswith("character_board"):
+        continue
+    txt_p = os.path.splitext(p)[0] + ".txt"
+    cap = open(txt_p, encoding="utf-8").read().strip() if os.path.isfile(txt_p) else f"{{trigger}}, studio photograph, natural lighting"
+    entries.append({{"video": p, "caption": cap}})
+with open(os.path.join({remote_job_dir!r}, "ltx23_dataset.json"), "w", encoding="utf-8") as fh:
+    json.dump(entries, fh, indent=2)
+PY_DS
+  cat > {shlex.quote(ltx_cfg)} <<'YAML_LTX'
+training_strategy:
+  name: "flexible"
+  share_sigmas: false
+  model:
+    model_path: "/workspace/models/ltx-2.3-22b-dev.safetensors"
+    video_vae_path: null
+    audio_vae_path: null
+    text_encoder_path: "/workspace/models/gemma-3-12b-it"
+    load_text_encoder_in_8bit: false
+  training_mode: "lora"
+  lora:
+    rank: 32
+    alpha: 32
+    dropout: 0.05
+    target_modules:
+      - "to_k"
+      - "to_q"
+      - "to_v"
+      - "to_out.0"
+  quantization: null
+  data:
+    preprocessed_data_root: "{remote_job_dir}/ltx23_precomputed"
+    num_dataloader_workers: 2
+    dataset_file: "{remote_job_dir}/ltx23_dataset.json"
+    resolution_buckets:
+      - [1024, 1024, 1]
+      - [768, 1024, 1]
+      - [1024, 768, 1]
+  video:
+    is_generated: true
+    latents_dir: "latents"
+    conditions:
+      - type: first_frame
+        probability: 0.5
+  audio: null
+  optimizer:
+    learning_rate: 1e-4
+    optimizer_type: "adamw8bit"
+    scheduler_type: "cosine"
+    scheduler_params: {{}}
+    gradient_checkpointing: true
+  timestep_sampling:
+    timestep_sampling_mode: "shifted_logit_normal"
+    timestep_sampling_params: {{}}
+  validation:
+    samples:
+      - prompt: "{trigger_word}, close-up portrait in warm evening light, 35mm film."
+    negative_prompt: "worst quality, blurry, distorted"
+    video_dims: [512, 512, 1]
+    frame_rate: 24.0
+    seed: 42
+    inference_steps: 20
+    video_cfg_scale: 3.0
+    generate_audio: false
+optimization:
+  steps: {ltx23_steps}
+  batch_size: 1
+  gradient_accumulation_steps: 1
+  max_grad_norm: 1.0
+  mixed_precision_mode: "bf16"
+  offload_optimizer_during_validation: false
+validation:
+  interval: null
+  skip_initial_validation: true
+checkpoints:
+  interval: 500
+  keep_last_n: 4
+  precision: "bfloat16"
+wandb:
+  enabled: false
+seed: 42
+output_dir: "{remote_job_dir}/ltx23_out"
+YAML_LTX
+  (cd /opt/LTX-2/packages/ltx-trainer && uv run python scripts/preprocess.py {shlex.quote(ltx_cfg)} --overwrite && uv run python scripts/train.py {shlex.quote(ltx_cfg)})
+  mkdir -p "{remote_job_dir}/checkpoints"
+  latest_ltx=$(find "{remote_job_dir}/ltx23_out" -name "*.safetensors" -type f | sort | tail -n 1)
+  if [ -n "$latest_ltx" ]; then
+    cp -f "$latest_ltx" "{remote_job_dir}/{ltx_name}.safetensors"
+  fi
+  for f in "{remote_job_dir}/ltx23_out/checkpoints"/*/*.safetensors; do
+    [ -e "$f" ] || continue
+    step_dir=$(basename "$(dirname "$f")")
+    cp -f "$f" "{remote_job_dir}/checkpoints/{ltx_name}_$step_dir.safetensors"
+  done
+fi
+
 write_status "completed" "ready_to_collect" 100 "null"
 """
 
@@ -331,7 +460,9 @@ write_status "completed" "ready_to_collect" 100 "null"
         local_dataset_dir: str,
         trigger_word: str,
         train_flux: bool = True,
-        train_wan22: bool = True,
+        train_wan22: bool = False,
+        train_ltx23: bool = True,
+        ltx23_steps: int = 1500,
     ) -> AsyncJobRecord:
         if self.tunnel is None:
             raise LoRATrainingError("Cloud GPU factory is not active. Run factory_up first.")
@@ -353,6 +484,8 @@ write_status "completed" "ready_to_collect" 100 "null"
             remote_job_dir=remote_job_dir,
             train_flux=train_flux,
             train_wan22=train_wan22,
+            train_ltx23=train_ltx23,
+            ltx23_steps=ltx23_steps,
         )
         remote_script = f"{remote_job_dir}/run_train.sh"
         remote_log = f"{remote_job_dir}/train.log"
@@ -370,6 +503,7 @@ write_status "completed" "ready_to_collect" 100 "null"
             trigger_word=trigger_word,
             train_flux=train_flux,
             train_wan22=train_wan22,
+            train_ltx23=train_ltx23,
             remote_job_dir=remote_job_dir,
             remote_dataset_dir=remote_dataset_dir,
             tmux_session=tmux_session,
@@ -411,7 +545,11 @@ write_status "completed" "ready_to_collect" 100 "null"
             if has_samples.strip() == "yes":
                 await self.tunnel.rsync_download(f"{remote_samples}/*", local_samples_dir)
 
-            for stage_sub in (f"{record.character_name}_flux", f"{record.character_name}_wan22"):
+            for stage_sub in (
+                f"{record.character_name}_flux",
+                f"{record.character_name}_ltx23",
+                f"{record.character_name}_wan22",
+            ):
                 remote_out = f"{record.remote_job_dir}/out/{stage_sub}"
                 has_ckpts = await self.tunnel.run_remote(
                     f"if compgen -G {shlex.quote(remote_out)}/*.safetensors > /dev/null; then echo yes; fi"

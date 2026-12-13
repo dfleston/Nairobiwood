@@ -1,0 +1,42 @@
+# Lightweight CPU-only local UX container for Nairobiwood (AI-Toolkit UI + Director UX + GPU Dispatcher)
+# No CUDA, no PyTorch, no model weights (~400 MB total).
+# Persist state by bind-mounting your host ~/ComfyFactory folder to /data/comfyfactory.
+
+FROM python:3.11-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    UX_DATA_ROOT=/data/comfyfactory \
+    AI_TOOLKIT_DATASETS=/data/comfyfactory/datasets \
+    AI_TOOLKIT_OUTPUT=/data/comfyfactory/loras \
+    DIRECTOR_ASSETS_DIR=/data/comfyfactory/outputs
+
+# Minimal OS deps: Node.js 20 (for Next.js UI), git, ssh client, and zstd/tar for fast bundle compression
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl ca-certificates git openssh-client zstd tar \
+    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Thin Python dispatcher deps (no torch/cuda)
+RUN pip install --no-cache-dir httpx vastai runpod
+
+# Clone only the AI-Toolkit UI (skip heavy python/torch requirements)
+WORKDIR /opt
+RUN git clone --depth 1 https://github.com/ostris/ai-toolkit.git /opt/ai-toolkit \
+    && cd /opt/ai-toolkit/ui \
+    && npm ci \
+    && npm run build \
+    && npm prune --omit=dev
+
+# Persistent workspace mount points
+RUN mkdir -p /data/comfyfactory/datasets /data/comfyfactory/loras /data/comfyfactory/outputs \
+    && ln -sfn /data/comfyfactory/datasets /opt/ai-toolkit/datasets \
+    && ln -sfn /data/comfyfactory/loras /opt/ai-toolkit/output
+
+VOLUME ["/data/comfyfactory"]
+
+EXPOSE 8675 8188
+
+WORKDIR /opt/ai-toolkit/ui
+CMD ["node", "dist/cron/fileServer.js", "start", "--port", "8675"]

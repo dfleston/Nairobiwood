@@ -1,0 +1,74 @@
+{
+  "character_board_image": {
+    "node_id": "8",
+    "input_key": "image",
+    "type": "string",
+    "description": "1536x1024 4-panel character board image in ComfyUI input/scratch"
+  },
+  "positive_prompt": {
+    "node_id": "11",
+    "input_key": "text",
+    "type": "string",
+    "description": "Positive ref_t2v prompt describing performance, wardrobe, camera, and audio"
+  },
+  "negative_prompt": {
+    "node_id": "12",
+    "input_key": "text",
+    "type": "string",
+    "description": "Negative prompt suppressing panel borders and artifacts"
+  },
+  "width_stage1": {
+    "node_id": "14",
+    "input_key": "width",
+    "type": "int",
+    "description": "Stage-1 width (half target)"
+  },
+  "height_stage1": {
+    "node_id": "14",
+    "input_key": "height",
+    "type": "int",
+    "description": "Stage-1 height (half target)"
+  },
+  "ltx_frames": {
+    "node_id": "14",
+    "input_key": "length",
+    "type": "int",
+    "description": "Video frame count (8k + 1)"
+  },
+  "ltx_audio_frames": {
+    "node_id": "15",
+    "input_key": "frames_number",
+    "type": "int",
+    "description": "Synchronized audio buffer frames"
+  },
+  "seed_stage1": {
+    "node_id": "18",
+    "input_key": "noise_seed",
+    "type": "int",
+    "description": "Stage-1 seed"
+  },
+  "seed_stage2": {
+    "node_id": "28",
+    "input_key": "noise_seed",
+    "type": "int",
+    "description": "Stage-2 seed"
+  },
+  "trim_frames": {
+    "node_id": "39",
+    "input_key": "batch_index",
+    "type": "int",
+    "description": "Overlap frame index trim count (default 1)"
+  },
+  "keep_frames": {
+    "node_id": "39",
+    "input_key": "length",
+    "type": "int",
+    "description": "Remaining output frames after trimming Frame 0"
+  },
+  "preview_prefix": {
+    "node_id": "38",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Output filename prefix"
+  }
+}

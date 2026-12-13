@@ -1,0 +1,110 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Activate Nairobiwood Environment",
+            "type": "shell",
+            "command": "source ${workspaceFolder}/activate-nairobiwood.sh",
+            "group": "build",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            },
+            "options": {
+                "cwd": "${workspaceFolder}"
+            }
+        },
+        {
+            "label": "Start MCP Server",
+            "type": "shell",
+            "command": "source ${workspaceFolder}/venv/bin/activate && nairobiwood-mcp",
+            "group": "build",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            },
+            "options": {
+                "cwd": "${workspaceFolder}"
+            }
+        },
+        {
+            "label": "Start Director Studio",
+            "type": "shell",
+            "command": "source ${workspaceFolder}/venv/bin/activate && nairobiwood-studio",
+            "group": "build",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            },
+            "options": {
+                "cwd": "${workspaceFolder}"
+            }
+        },
+        {
+            "label": "Build Frontend",
+            "type": "shell",
+            "command": "${workspaceFolder}/nairobiwood-build",
+            "group": "build",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            },
+            "options": {
+                "cwd": "${workspaceFolder}"
+            }
+        },
+        {
+            "label": "Nairobiwood CLI Status",
+            "type": "shell",
+            "command": "source ${workspaceFolder}/venv/bin/activate && nairobiwood-cli status",
+            "group": "test",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            },
+            "options": {
+                "cwd": "${workspaceFolder}"
+            }
+        },
+        {
+            "label": "Nairobiwood CLI Help",
+            "type": "shell",
+            "command": "source ${workspaceFolder}/venv/bin/activate && nairobiwood-cli --help",
+            "group": "test",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            },
+            "options": {
+                "cwd": "${workspaceFolder}"
+            }
+        },
+        {
+            "label": "Launch Tester Agent",
+            "type": "shell",
+            "command": "source ${workspaceFolder}/venv/bin/activate && ${workspaceFolder}/launch-tester-agent.sh",
+            "group": "test",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            },
+            "options": {
+                "cwd": "${workspaceFolder}"
+            }
+        }
+    ]
+}

@@ -30,6 +30,16 @@
     "size_gb_est": 1.2
   },
   {
+    "id": "wan22_i2v_lightx2v_4step_high_noise_lora",
+    "repo_id": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+    "filename": "split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+    "target_subdir": "loras",
+    "target_filename": "wan2.2_i2v_lightx2v_4step_high_noise_lora.safetensors",
+    "gated": false,
+    "category": "lora",
+    "size_gb_est": 1.2
+  },
+  {
     "id": "wan22_fun_control_14b",
     "repo_id": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
     "filename": "split_files/diffusion_models/wan2.2_fun_control_high_noise_14B_fp8_scaled.safetensors",

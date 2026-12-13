@@ -39,14 +39,14 @@ mkdir -p "$SCRATCH_BASE/active_loras" "$SCRATCH_BASE/temp_renders"
 # Ensure ComfyUI directories exist
 mkdir -p "$COMFY_ROOT/models/loras"
 mkdir -p "$COMFY_ROOT/output"
-# NOTE: input/scratch must be a real physical directory (NOT a symlink) for ComfyUI 0.46+ path validation
+# NOTE: input/scratch and output/scratch must be real physical directories (NOT symlinks) for ComfyUI 0.46+ path validation
 mkdir -p "$COMFY_ROOT/input/scratch"
+mkdir -p "$COMFY_ROOT/output/scratch"
 
 # Symlink scratch dirs
 ln -sfn "$SCRATCH_BASE/active_loras" "$COMFY_ROOT/models/loras/scratch"
-ln -sfn "$SCRATCH_BASE/temp_renders" "$COMFY_ROOT/output/scratch"
 
-echo "Scratch setup complete: loras/scratch -> $SCRATCH_BASE/active_loras, output/scratch -> $SCRATCH_BASE/temp_renders"
+echo "Scratch setup complete: loras/scratch -> $SCRATCH_BASE/active_loras, output/scratch -> $COMFY_ROOT/output/scratch"
 
 # -------------------------------------------------------------------------
 # 2. Base Model & Fast-Distill LoRA Bootstrapper

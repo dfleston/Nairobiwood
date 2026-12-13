@@ -15,6 +15,8 @@ from comfy_factory_mcp.config import FactorySettings
 from comfy_factory_mcp.models import ActiveFactoryState
 
 RUNPOD_GRAPHQL_URL = "https://api.runpod.io/graphql"
+VASTAI_API_URL = "https://console.vast.ai/api/v0"
+VASTAI_API_V1_URL = "https://console.vast.ai/api/v1"
 
 
 class CloudProviderError(RuntimeError):
@@ -37,6 +39,7 @@ class CloudProvider(Protocol):
         hf_token: str = "",
         network_volume_id: str = "",
         datacenter_id: str = "",
+        registry_auth_id: str = "cmwxbl94d00nndc57dnkgk025",
         name: str = "nairobiwood-factory",
     ) -> dict[str, Any]: ...
 
@@ -144,6 +147,7 @@ class RunPodProvider:
         hf_token: str = "",
         network_volume_id: str = "",
         datacenter_id: str = "",
+        registry_auth_id: str = "cmwxbl94d00nndc57dnkgk025",
         name: str = "nairobiwood-factory",
     ) -> dict[str, Any]:
         """Deploy an on-demand RunPod Secure Cloud pod exposing ONLY 22/tcp."""
@@ -166,6 +170,9 @@ class RunPodProvider:
             "startSsh": True,
             "env": env_vars,
         }
+        # If pulling from a private GHCR registry, attach the configured RunPod containerRegistryAuthId
+        if "ghcr.io" in image_name and registry_auth_id.strip():
+            pod_input["containerRegistryAuthId"] = registry_auth_id.strip()
         if network_volume_id.strip():
             pod_input["networkVolumeId"] = network_volume_id.strip()
         if datacenter_id.strip():
@@ -236,6 +243,344 @@ class RunPodProvider:
         }
         """
         await self._graphql(mutation, {"input": {"podId": pod_id}})
+
+
+class VastAIProvider:
+    """Vast.ai REST v0/v1 adapter (strictly SSH-tunneled, never exposing 8188)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        api_url: str = VASTAI_API_URL,
+        api_v1_url: str = VASTAI_API_V1_URL,
+        ghcr_username: str = "dfleston",
+        ghcr_token: str = "",
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if not api_key.strip():
+            raise CloudProviderError("VAST_API_KEY / VAT_AI_API is required.")
+        self.api_key = api_key.strip()
+        self.api_url = api_url.rstrip("/")
+        self.api_v1_url = api_v1_url.rstrip("/")
+        self.ghcr_username = ghcr_username.strip() or "dfleston"
+        self.ghcr_token = ghcr_token.strip()
+        self._external_client = client
+
+    async def _raw_request(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        retries: int = 3,
+    ) -> httpx.Response:
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        for attempt in range(retries):
+            if self._external_client is not None:
+                resp = await self._external_client.request(
+                    method, url, json=json_data, params=params, headers=headers
+                )
+            else:
+                async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+                    resp = await client.request(
+                        method, url, json=json_data, params=params, headers=headers
+                    )
+            if resp.status_code != 429 or attempt + 1 >= retries:
+                return resp
+            await asyncio.sleep(1.5 * (attempt + 1))
+        return resp
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        url = f"{self.api_url}{path}"
+        resp = await self._raw_request(method, url, json_data=json_data, params=params)
+        if resp.status_code >= 400:
+            raise CloudProviderError(
+                f"Vast.ai API {method} {path} failed ({resp.status_code}): {resp.text[:300]}"
+            )
+        return resp.json() if resp.content else {}
+
+    async def list_instances(self) -> list[dict[str, Any]]:
+        """List all Vast.ai instances on the account via GET /api/v1/instances/."""
+        url = f"{self.api_v1_url}/instances/"
+        resp = await self._raw_request("GET", url, params={"owner": "me"})
+        if resp.status_code >= 400:
+            raise CloudProviderError(
+                f"Vast.ai API GET /api/v1/instances/ failed ({resp.status_code}): {resp.text[:300]}"
+            )
+        body = resp.json() if resp.content else {}
+        raw = body.get("instances", []) if isinstance(body, dict) else body
+        if isinstance(raw, dict):
+            raw = [raw]
+        if not isinstance(raw, list):
+            return []
+        return [item for item in raw if isinstance(item, dict)]
+
+    @staticmethod
+    def _gpu_preference_rank(gpu_name: str) -> tuple[int, int]:
+        norm = gpu_name.upper().replace(" ", "")
+        if "L40S" in norm:
+            tier = 0
+        elif any(tok in norm for tok in ("6000ADA", "L40", "H100", "PRO6000")):
+            tier = 1
+        else:
+            tier = 2
+        return tier, 0
+
+    async def find_best_gpu(
+        self,
+        gpu_filter: str = "L40S|RTX 6000Ada|RTX 6000 Ada|L40|RTX A6000|A40|A100",
+        max_price_hr: float = 1.69,
+        min_vram_gb: int = 48,
+        disk_gb: int = 120,
+    ) -> dict[str, Any]:
+        """Select the best verified Vast.ai GPU offer matching VRAM, regex filter, and budget."""
+        # ECC-enabled 48 GB GPUs (e.g., NVIDIA L40S) report ~46068 MiB (45.0 GiB) on Vast.ai
+        min_gpu_ram_mb = (
+            max(1024, int((min_vram_gb - 3.5) * 1024))
+            if min_vram_gb >= 48
+            else int(min_vram_gb * 1000)
+        )
+        query = {
+            "verified": {"eq": True},
+            "external": {"eq": False},
+            "rentable": {"eq": True},
+            "rented": {"eq": False},
+            "num_gpus": {"eq": 1},
+            "gpu_ram": {"gte": min_gpu_ram_mb},
+            "disk_space": {"gte": disk_gb},
+            "cuda_max_good": {"gte": 12.4},
+            "direct_port_count": {"gte": 1},
+            "inet_down": {"gte": 250},
+            "order": [["dph_total", "asc"]],
+            "type": "on-demand",
+            "allocated_storage": float(disk_gb),
+        }
+        data = await self._request("POST", "/bundles/", json_data=query)
+        offers = data.get("offers", []) if isinstance(data, dict) else []
+        pattern = re.compile(gpu_filter, re.IGNORECASE)
+
+        candidates: list[dict[str, Any]] = []
+        for offer in offers:
+            gpu_name = str(offer.get("gpu_name") or "")
+            searchable = f"{gpu_name} {gpu_name.replace('6000Ada', '6000 Ada')}"
+            if not pattern.search(searchable):
+                continue
+            price = offer.get("dph_total")
+            if price is None:
+                continue
+            price_f = float(price)
+            if price_f > max_price_hr:
+                continue
+            reliability = float(offer.get("reliability2") or offer.get("reliability") or 0.0)
+            if reliability < 0.96:
+                continue
+            gpu_ram_gib = float(offer.get("gpu_ram") or 0) / 1024.0
+            memory_gb = 48 if 44.5 <= gpu_ram_gib <= 48.5 else round(gpu_ram_gib)
+            candidates.append(
+                {
+                    "id": str(offer["id"]),
+                    "displayName": gpu_name,
+                    "memoryInGb": memory_gb,
+                    "effective_price": round(price_f, 4),
+                    "inet_down": offer.get("inet_down"),
+                    "geolocation": offer.get("geolocation"),
+                    "_rank": self._gpu_preference_rank(gpu_name)[0],
+                    "_bw_tier": 0 if float(offer.get("inet_down") or 0.0) >= 400.0 else 1,
+                }
+            )
+
+        if not candidates:
+            raise CloudProviderError(
+                f"No Vast.ai verified GPU offer matched filter='{gpu_filter}', "
+                f"vram>={min_vram_gb}GB, max_price_hr<=${max_price_hr:.2f}."
+            )
+        candidates.sort(key=lambda c: (c["_rank"], c["_bw_tier"], c["effective_price"]))
+        cleaned = [
+            {k: v for k, v in item.items() if not k.startswith("_")}
+            for item in candidates
+        ]
+        best = dict(cleaned[0])
+        best["backup_candidates"] = cleaned[1:4]
+        return best
+
+    async def ensure_ssh_key(self, ssh_public_key: str) -> None:
+        """Register the local SSH public key on the Vast.ai account if not already present."""
+        pub = ssh_public_key.strip()
+        if not pub:
+            raise CloudProviderError("SSH public key is empty.")
+        parts = pub.split()
+        key_body = parts[1] if len(parts) >= 2 else pub
+        existing = await self._request("GET", "/ssh/")
+        keys = existing if isinstance(existing, list) else existing.get("ssh_keys", [])
+        if any(key_body in str(item.get("public_key", "")) for item in keys if isinstance(item, dict)):
+            return
+        await self._request("POST", "/ssh/", json_data={"ssh_key": pub})
+
+    @staticmethod
+    def _build_onstart_script() -> str:
+        return (
+            "mkdir -p /root/.ssh && chmod 700 /root/.ssh && "
+            "if [ -n \"${PUBLIC_KEY:-}\" ]; then "
+            "grep -qxF \"$PUBLIC_KEY\" /root/.ssh/authorized_keys 2>/dev/null || "
+            "printf '%s\\n' \"$PUBLIC_KEY\" >> /root/.ssh/authorized_keys; "
+            "chmod 600 /root/.ssh/authorized_keys; fi; "
+            "env | grep -E '^(HF_|COMFYUI_|SKIP_COMFY_BOOTSTRAP|AI_TOOLKIT_|PATH=|VIRTUAL_ENV=)' >> /etc/environment || true; "
+            "if [ -x /opt/start_ltx23_services.sh ]; then "
+            "/opt/start_ltx23_services.sh; "
+            "elif [ -f /opt/bootstrap_ltx23.sh ] && "
+            "! pgrep -f 'main\\.py --listen|bootstrap_ltx23\\.sh' >/dev/null 2>&1; then "
+            "nohup bash -c 'PATH=/opt/venv/bin:/root/.local/bin:$PATH /opt/bootstrap_ltx23.sh "
+            "> /tmp/bootstrap_ltx23.log 2>&1 && "
+            "cd /opt/ComfyUI && exec /opt/venv/bin/python3 main.py --listen 127.0.0.1 "
+            "--port 8188 --disable-metadata --reserve-vram 14 > /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & "
+            "elif [ -f /opt/bootstrap_wan22.sh ] && "
+            "! pgrep -f 'main\\.py --listen|bootstrap_wan22\\.sh' >/dev/null 2>&1; then "
+            "nohup bash -c '/opt/bootstrap_wan22.sh > /tmp/bootstrap_wan22.log 2>&1 && "
+            "cd /opt/ComfyUI && exec python3 main.py --listen 127.0.0.1 --port 8188 --disable-metadata "
+            "> /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & fi"
+        )
+
+    async def provision_pod(
+        self,
+        *,
+        gpu_id: str,
+        image_name: str,
+        ssh_public_key: str,
+        hf_token: str = "",
+        network_volume_id: str = "",
+        datacenter_id: str = "",
+        registry_auth_id: str = "",
+        name: str = "nairobiwood-factory",
+    ) -> dict[str, Any]:
+        """Rent a Vast.ai offer with SSH-only access and localhost-bound ComfyUI."""
+        await self.ensure_ssh_key(ssh_public_key)
+        env_map: dict[str, str] = {
+            "PUBLIC_KEY": ssh_public_key.strip(),
+            "HF_HUB_ENABLE_HF_TRANSFER": "1",
+        }
+        if hf_token.strip():
+            env_map["HF_TOKEN"] = hf_token.strip()
+
+        payload: dict[str, Any] = {
+            "client_id": "me",
+            "image": image_name,
+            "disk": 120,
+            "label": name,
+            "runtype": "ssh_direc ssh_proxy",
+            "cancel_unavail": True,
+            "env": env_map,
+            "onstart": self._build_onstart_script(),
+        }
+        if "ghcr.io" in image_name and self.ghcr_token:
+            payload["image_login"] = f"-u {self.ghcr_username} -p {self.ghcr_token} ghcr.io"
+
+        body = await self._request("PUT", f"/asks/{gpu_id}/", json_data=payload)
+        if not isinstance(body, dict) or not body.get("success") or not body.get("new_contract"):
+            raise CloudProviderError(f"Vast.ai instance creation failed for offer {gpu_id}: {body}")
+        return {"id": str(body["new_contract"])}
+
+    @staticmethod
+    async def _probe_tcp(host: str, port: int, timeout_sec: float = 5.0) -> bool:
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port), timeout=timeout_sec
+            )
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def wait_for_ssh_endpoint(
+        self, pod_id: str, timeout_sec: float = 600.0, poll_interval: float = 4.0
+    ) -> tuple[str, int]:
+        """Poll Vast.ai (/api/v1/instances/) until instance is running and SSH accepts TCP."""
+        fatal_statuses = {"exited", "unknown", "offline", "stopped"}
+        fatal_msg_tokens = (
+            "error response from daemon",
+            "unauthorized",
+            "manifest unknown",
+            "out of credit",
+            "insufficient credit",
+        )
+        deadline = asyncio.get_running_loop().time() + timeout_sec
+        last_status = "unknown"
+        while asyncio.get_running_loop().time() < deadline:
+            instances = await self.list_instances()
+            inst = next((item for item in instances if str(item.get("id")) == str(pod_id)), None)
+            if isinstance(inst, dict):
+                actual_status = str(inst.get("actual_status") or "").lower()
+                cur_state = str(inst.get("cur_state") or "").lower()
+                intended_status = str(inst.get("intended_status") or "").lower()
+                last_status = actual_status or cur_state or "pending"
+                status_msg = str(inst.get("status_msg") or "")
+                if (
+                    actual_status in fatal_statuses
+                    or cur_state == "stopped"
+                    or intended_status == "stopped"
+                ):
+                    raise CloudProviderError(
+                        f"Vast.ai instance {pod_id} stopped/exited (actual_status='{actual_status}', "
+                        f"cur_state='{cur_state}', intended_status='{intended_status}'): {status_msg}"
+                    )
+                if any(tok in status_msg.lower() for tok in fatal_msg_tokens):
+                    raise CloudProviderError(
+                        f"Vast.ai instance {pod_id} failed during image pull/boot: {status_msg}"
+                    )
+                if actual_status == "running":
+                    candidates: list[tuple[str, int]] = []
+                    public_ip = inst.get("public_ipaddr")
+                    port_22 = (inst.get("ports") or {}).get("22/tcp") or []
+                    if public_ip and port_22 and isinstance(port_22[0], dict) and port_22[0].get("HostPort"):
+                        candidates.append((str(public_ip), int(port_22[0]["HostPort"])))
+                    if inst.get("ssh_host") and inst.get("ssh_port"):
+                        candidates.append((str(inst["ssh_host"]), int(inst["ssh_port"])))
+                    for host, port in candidates:
+                        if self._external_client is not None or await self._probe_tcp(host, port):
+                            return host, port
+            await asyncio.sleep(poll_interval)
+        raise CloudProviderError(
+            f"Timed out waiting for Vast.ai SSH endpoint on instance {pod_id} (last_status={last_status})."
+        )
+
+    async def terminate_pod(self, pod_id: str) -> None:
+        """Destroy an active Vast.ai instance immediately to stop billing."""
+        url_v0 = f"{self.api_url}/instances/{pod_id}/"
+        resp = await self._raw_request("DELETE", url_v0, json_data={})
+        if resp.status_code in (404, 410):
+            url_v1 = f"{self.api_v1_url}/instances/{pod_id}/"
+            resp_v1 = await self._raw_request("DELETE", url_v1, json_data={})
+            if resp_v1.status_code < 400:
+                return
+            resp = resp_v1
+        if resp.status_code < 400:
+            return
+        # Confirm whether instance is already gone before failing
+        try:
+            existing = await self.list_instances()
+            if all(str(item.get("id")) != str(pod_id) for item in existing):
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        raise CloudProviderError(
+            f"Vast.ai API DELETE /instances/{pod_id}/ failed ({resp.status_code}): {resp.text[:300]}"
+        )
 
 
 def save_active_factory_state(state: ActiveFactoryState, settings: FactorySettings) -> Path:

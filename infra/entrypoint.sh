@@ -52,10 +52,8 @@ chmod -R 700 "$SCRATCH_ROOT"
 export FACTORY_SCRATCH_ROOT="$SCRATCH_ROOT"
 
 # 3. Symlink scratch & persistent /workspace/models into ComfyUI
-mkdir -p "$COMFY_DIR/models/loras" "$COMFY_DIR/input" "$COMFY_DIR/output"
+mkdir -p "$COMFY_DIR/models/loras" "$COMFY_DIR/input/scratch" "$COMFY_DIR/output/scratch"
 ln -sfn "$SCRATCH_ROOT/active_loras" "$COMFY_DIR/models/loras/scratch"
-ln -sfn "$SCRATCH_ROOT/temp_renders" "$COMFY_DIR/input/scratch"
-ln -sfn "$SCRATCH_ROOT/temp_renders" "$COMFY_DIR/output/scratch"
 
 if [[ -d "$MODELS_ROOT" ]]; then
   for sub in diffusion_models text_encoders vae loras sam2 controlnet depthanything latentsync mmaudio rife LLM; do

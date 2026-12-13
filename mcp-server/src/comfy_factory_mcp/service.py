@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -13,13 +14,17 @@ from typing import Any, Literal
 from PIL import Image
 
 from comfy_factory_mcp.cloud_providers import (
+    CloudProvider,
+    CloudProviderError,
     RunPodProvider,
+    VastAIProvider,
     clear_active_factory_state,
     load_active_factory_state,
     save_active_factory_state,
 )
 from comfy_factory_mcp.comfy_client import ComfyUIClient
 from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs, resolve_safe_path
+from comfy_factory_mcp.lora_compat import inspect_lora_architecture
 from comfy_factory_mcp.lora_trainer import LoRATrainer
 from comfy_factory_mcp.models import ActiveFactoryState, ShotManifest
 from comfy_factory_mcp.qa_metrics import extract_single_frame, probe_media_info
@@ -29,6 +34,17 @@ from comfy_factory_mcp.studio_bible import (
     parse_raw_story_into_bible,
     resolve_scene_continuity,
     stage_bible_into_comfy_project,
+)
+from comfy_factory_mcp.studio_init import (
+    SessionWizard,
+    is_session_idle_expired,
+    load_active_session,
+    save_active_session,
+    touch_session_activity,
+)
+from comfy_factory_mcp.video_prep import (
+    CaptionTemplateArch,
+    prepare_training_videos as run_prepare_training_videos,
 )
 
 
@@ -42,6 +58,7 @@ class FactoryService:
             self.settings.resolved_workflows_dir(),
             base_url=f"http://127.0.0.1:{self.settings.comfy_local_port}",
         )
+        self._idle_monitor_task: asyncio.Task[None] | None = None
 
     def _active_tunnel(self) -> SSHTunnelManager | None:
         state = load_active_factory_state(self.settings)
@@ -57,10 +74,148 @@ class FactoryService:
     def _director(self) -> ShotDirector:
         return ShotDirector(self.settings, self.comfy, tunnel=self._active_tunnel())
 
+    def _get_provider(self, provider_name: Literal["runpod", "vastai"]) -> CloudProvider:
+        if provider_name == "vastai":
+            return VastAIProvider(
+                self.settings.resolved_vast_api_key(),
+                ghcr_username=self.settings.ghcr_username,
+                ghcr_token=self.settings.ghcr_token,
+            )
+        return RunPodProvider(self.settings.runpod_api_key)
+
+    def _ensure_idle_monitor(self) -> None:
+        """Arm a background idle watchdog that runs factory_down when inactivity exceeds threshold."""
+        if self._idle_monitor_task is not None and not self._idle_monitor_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _watch_idle() -> None:
+            while True:
+                await asyncio.sleep(60)
+                if load_active_factory_state(self.settings) is None:
+                    break
+                if is_session_idle_expired(self.settings):
+                    try:
+                        await self.factory_down()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    break
+
+        self._idle_monitor_task = loop.create_task(_watch_idle())
+
+    async def factory_init(
+        self,
+        *,
+        shorthand: str | None = None,
+        topology: str | None = None,
+        mode: str | None = None,
+        objective: str | None = None,
+        project_name: str | None = None,
+        character_id: str | None = None,
+        trigger_word: str | None = None,
+        duration_sec: float | None = None,
+        resolution: str | None = None,
+        idle_shutdown_minutes: int | None = None,
+        allow_zero_lora_fallback: bool = False,
+        overrides: dict[str, Any] | None = None,
+        confirm: bool = False,
+        provider: Literal["runpod", "vastai"] | None = None,
+        gpu_filter: str = "L40S|RTX 6000Ada|RTX 6000 Ada|H100|A100|RTX PRO 6000|A40",
+        max_price_hr: float = 2.29,
+        network_volume_id: str | None = None,
+        bootstrap_models: bool = True,
+    ) -> dict[str, Any]:
+        """Run the 4-step Session Boot Wizard + pre-flight checks, and optionally launch factory_up."""
+        wizard = SessionWizard(self.settings)
+        eval_res = wizard.evaluate(
+            shorthand=shorthand,
+            topology=topology,
+            mode=mode,
+            objective=objective,
+            project_name=project_name,
+            character_id=character_id,
+            trigger_word=trigger_word,
+            duration_sec=duration_sec,
+            resolution=resolution,
+            idle_shutdown_minutes=idle_shutdown_minutes,
+            allow_zero_lora_fallback=allow_zero_lora_fallback,
+            overrides=overrides,
+        )
+        if not confirm or eval_res["status"] != "preflight_ready":
+            return eval_res
+
+        save_active_session(eval_res, self.settings)
+        chosen_topo = eval_res["resolved_config"]["session"]["topology"]
+        if chosen_topo == "offline_prep":
+            return {
+                **eval_res,
+                "status": "launched_offline",
+                "factory": await self.factory_status(),
+            }
+
+        cur_status = await self.factory_status()
+        if cur_status.get("active") and cur_status.get("tunnel_alive"):
+            self._ensure_idle_monitor()
+            return {
+                **eval_res,
+                "status": "launched",
+                "factory": cur_status,
+            }
+
+        engine_val: Literal["wan22", "ltx23"] = eval_res["resolved_config"]["stage2_video_engine"]["engine"]
+        up_res = await self.factory_up(
+            gpu_filter=gpu_filter,
+            max_price_hr=max_price_hr,
+            network_volume_id=network_volume_id,
+            bootstrap_models=bootstrap_models,
+            provider=provider,
+            engine=engine_val,
+        )
+        self._ensure_idle_monitor()
+        return {
+            **eval_res,
+            "status": "launched",
+            "factory": up_res,
+        }
+
+    async def prepare_training_videos(
+        self,
+        *,
+        source_dir: str,
+        output_dir: str | None = None,
+        character_name: str | None = None,
+        trigger_word: str | None = None,
+        high_fps_threshold: float = 45.0,
+        standard_target_frames: int = 97,
+        high_fps_target_frames: int = 217,
+        crf: int = 17,
+        split_on_scene_cuts: bool = False,
+        caption_template: CaptionTemplateArch = "none",
+        write_aitoolkit_config: bool = False,
+    ) -> dict[str, Any]:
+        """Slice raw .mp4 videos into native-FPS 8n+1 clips and optional unfilled caption template."""
+        return run_prepare_training_videos(
+            source_dir=source_dir,
+            settings=self.settings,
+            output_dir=output_dir,
+            character_name=character_name,
+            trigger_word=trigger_word,
+            high_fps_threshold=high_fps_threshold,
+            standard_target_frames=standard_target_frames,
+            high_fps_target_frames=high_fps_target_frames,
+            crf=crf,
+            split_on_scene_cuts=split_on_scene_cuts,
+            caption_template=caption_template,
+            write_aitoolkit_config=write_aitoolkit_config,
+        )
+
     async def factory_status(self) -> dict[str, Any]:
         state = load_active_factory_state(self.settings)
         if state is None:
-            return {"active": False, "provider": "runpod", "comfy_url": None}
+            return {"active": False, "provider": self.settings.cloud_provider, "comfy_url": None}
         tunnel_alive = SSHTunnelManager.is_pid_alive(state.tunnel_pid)
         comfy_stats: dict[str, Any] | None = None
         if tunnel_alive:
@@ -71,10 +226,13 @@ class FactoryService:
         return {
             "active": True,
             "provider": state.provider,
+            "engine": state.engine,
             "pod_id": state.pod_id,
             "gpu_name": state.gpu_name,
             "vram_gb": state.vram_gb,
             "hourly_rate_usd": state.hourly_rate_usd,
+            "ssh_host": state.ssh_host,
+            "ssh_port": state.ssh_port,
             "tunnel_alive": tunnel_alive,
             "comfy_reachable": comfy_stats is not None,
             "comfy_url": f"http://127.0.0.1:{state.local_comfy_port}",
@@ -83,41 +241,125 @@ class FactoryService:
 
     async def factory_up(
         self,
-        gpu_filter: str = "A100|H100|RTX PRO 6000|L40S|RTX 6000 Ada",
+        gpu_filter: str = "L40S|RTX 6000Ada|RTX 6000 Ada|H100|A100|RTX PRO 6000|A40",
         max_price_hr: float = 2.29,
         network_volume_id: str | None = None,
         bootstrap_models: bool = True,
+        provider: Literal["runpod", "vastai"] | None = None,
+        engine: Literal["wan22", "ltx23"] = "ltx23",
     ) -> dict[str, Any]:
         ssh_pub = self.settings.resolved_ssh_key().with_suffix(".pub")
         if not ssh_pub.exists():
             raise FileNotFoundError(f"SSH public key missing: {ssh_pub}")
-        vol_id = network_volume_id if network_volume_id is not None else self.settings.runpod_network_volume_id
-        provider = RunPodProvider(self.settings.runpod_api_key)
-        gpu = await provider.find_best_gpu(gpu_filter, max_price_hr)
-        pod = await provider.provision_pod(
-            gpu_id=gpu["id"],
-            image_name=self.settings.container_image,
-            ssh_public_key=ssh_pub.read_text(encoding="utf-8"),
-            hf_token=self.settings.hf_token,
-            network_volume_id=vol_id,
-            datacenter_id=self.settings.runpod_datacenter_id,
-        )
-        # Persist provisional state immediately so factory_down can terminate orphan pods on failure
-        state = ActiveFactoryState(
-            pod_id=pod["id"],
-            gpu_name=gpu.get("displayName", gpu["id"]),
-            vram_gb=int(gpu.get("memoryInGb", 48)),
-            hourly_rate_usd=float(gpu["effective_price"]),
-            ssh_host="",
-            ssh_port=22,
-            local_comfy_port=self.settings.comfy_local_port,
-            tunnel_pid=None,
-            network_volume_id=vol_id or None,
-            datacenter_id=self.settings.runpod_datacenter_id or None,
-        )
-        save_active_factory_state(state, self.settings)
 
-        ssh_host, ssh_port = await provider.wait_for_ssh_endpoint(pod["id"])
+        existing_state = load_active_factory_state(self.settings)
+        if existing_state is not None:
+            cur = await self.factory_status()
+            if cur.get("tunnel_alive") and cur.get("comfy_reachable"):
+                return {
+                    **existing_state.model_dump(),
+                    "reused_existing": True,
+                    "bootstrap_models_started": False,
+                }
+            raise CloudProviderError(
+                f"Active factory state already tracks {existing_state.provider} instance "
+                f"{existing_state.pod_id} (tunnel_alive={cur.get('tunnel_alive')}). "
+                "Run factory_down before provisioning a new instance, or resume the existing instance."
+            )
+
+        resolved_provider: Literal["runpod", "vastai"] = provider or self.settings.cloud_provider
+        vol_id = network_volume_id if network_volume_id is not None else self.settings.runpod_network_volume_id
+        selected_image = self.settings.ltx23_container_image if engine == "ltx23" else self.settings.container_image
+        cloud = self._get_provider(resolved_provider)
+
+        if resolved_provider == "vastai" and hasattr(cloud, "list_instances"):
+            live_instances = await cloud.list_instances()
+            blocking = [
+                inst
+                for inst in live_instances
+                if str(inst.get("label") or "").lower().startswith(("nairobiwood", "nw-"))
+                or "nairobiwood" in str(inst.get("image_uuid") or inst.get("image") or "").lower()
+            ]
+            if blocking:
+                desc = ", ".join(
+                    f"{inst.get('id')} ({inst.get('gpu_name', '?')}, "
+                    f"actual_status={inst.get('actual_status')}, cur_state={inst.get('cur_state')})"
+                    for inst in blocking
+                )
+                raise CloudProviderError(
+                    f"Refusing to provision duplicate Vast.ai instance; existing Nairobiwood instance(s) "
+                    f"already present on account: {desc}. Reuse or terminate them before calling factory_up."
+                )
+
+        gpu = await cloud.find_best_gpu(gpu_filter, max_price_hr)
+
+        candidate_gpus: list[dict[str, Any]] = [gpu]
+        if resolved_provider == "vastai":
+            backups = gpu.get("backup_candidates") or []
+            if isinstance(backups, list) and backups:
+                candidate_gpus.append(backups[0])
+
+        ssh_pub_text = ssh_pub.read_text(encoding="utf-8")
+        last_exc: Exception | None = None
+        state: ActiveFactoryState | None = None
+        ssh_host = ""
+        ssh_port = 22
+
+        for idx, gpu_cand in enumerate(candidate_gpus):
+            pod = await cloud.provision_pod(
+                gpu_id=gpu_cand["id"],
+                image_name=selected_image,
+                ssh_public_key=ssh_pub_text,
+                hf_token=self.settings.hf_token,
+                network_volume_id=vol_id,
+                datacenter_id=self.settings.runpod_datacenter_id,
+                registry_auth_id=self.settings.runpod_registry_auth_id,
+            )
+            # Persist provisional state immediately so factory_down can terminate orphan instances on failure
+            state = ActiveFactoryState(
+                provider=resolved_provider,
+                engine=engine,
+                pod_id=pod["id"],
+                gpu_name=gpu_cand.get("displayName", gpu_cand["id"]),
+                vram_gb=int(gpu_cand.get("memoryInGb", 48)),
+                hourly_rate_usd=float(gpu_cand["effective_price"]),
+                ssh_host="",
+                ssh_port=22,
+                local_comfy_port=self.settings.comfy_local_port,
+                tunnel_pid=None,
+                network_volume_id=(vol_id or None) if resolved_provider == "runpod" else None,
+                datacenter_id=(self.settings.runpod_datacenter_id or None) if resolved_provider == "runpod" else None,
+            )
+            save_active_factory_state(state, self.settings)
+
+            try:
+                ssh_host, ssh_port = await cloud.wait_for_ssh_endpoint(pod["id"])
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                try:
+                    await cloud.terminate_pod(pod["id"])
+                except Exception as term_exc:  # noqa: BLE001
+                    raise CloudProviderError(
+                        f"Failed provisioning pod {pod['id']} ({exc}) AND failed terminating it "
+                        f"({term_exc}); state preserved in .active_factory.json."
+                    ) from exc
+                clear_active_factory_state(self.settings)
+                state = None
+                err_lower = str(exc).lower()
+                can_retry_backup = (
+                    resolved_provider == "vastai"
+                    and idx + 1 < len(candidate_gpus)
+                    and "credit" not in err_lower
+                    and "stopped" not in err_lower
+                )
+                if can_retry_backup:
+                    continue
+                raise
+
+        if state is None:
+            raise CloudProviderError(f"Failed to provision GPU on {resolved_provider}: {last_exc}")
+
         state.ssh_host = ssh_host
         state.ssh_port = ssh_port
         save_active_factory_state(state, self.settings)
@@ -128,13 +370,34 @@ class FactoryService:
             self.settings.resolved_ssh_key(),
             local_port=self.settings.comfy_local_port,
         )
-        await tunnel.bootstrap_remote_host(
-            self.settings.nairobiwood_root / "infra",
-            bootstrap_models=bootstrap_models,
-        )
-        pid = tunnel.start_tunnel()
-        await tunnel.wait_for_comfyui()
-        state.tunnel_pid = pid
+        tunnel_pid: int | None = None
+        try:
+            # Open the SSH tunnel BEFORE the (long) model bootstrap so 127.0.0.1:8188 exists
+            # throughout the weight download and an interrupted MCP call leaves an *attachable*
+            # pod (tunnel pid persisted) rather than an orphaned billable one with no tunnel.
+            # factory_attach() can resume the session afterwards.
+            tunnel_pid = tunnel.start_tunnel()
+            state.tunnel_pid = tunnel_pid
+            save_active_factory_state(state, self.settings)
+            await tunnel.bootstrap_remote_host(
+                self.settings.nairobiwood_root / "infra",
+                bootstrap_models=bootstrap_models,
+            )
+            await tunnel.wait_for_comfyui()
+        except Exception as exc:  # noqa: BLE001
+            if tunnel_pid is not None:
+                SSHTunnelManager.stop_tunnel(tunnel_pid)
+            try:
+                await cloud.terminate_pod(state.pod_id)
+            except Exception as term_exc:  # noqa: BLE001
+                raise CloudProviderError(
+                    f"Post-provision setup failed for pod {state.pod_id} ({exc}) AND teardown failed "
+                    f"({term_exc}); state preserved in .active_factory.json."
+                ) from exc
+            clear_active_factory_state(self.settings)
+            raise
+
+        state.tunnel_pid = tunnel_pid
         save_active_factory_state(state, self.settings)
         return {**state.model_dump(), "bootstrap_models_started": bootstrap_models}
 
@@ -143,43 +406,126 @@ class FactoryService:
         if state is None:
             return {"status": "idle", "message": "No active factory pod."}
         SSHTunnelManager.stop_tunnel(state.tunnel_pid)
-        if self.settings.runpod_api_key:
+        if state.provider == "vastai":
+            vast_key = self.settings.resolved_vast_api_key()
+            if vast_key:
+                provider = VastAIProvider(
+                    vast_key,
+                    ghcr_username=self.settings.ghcr_username,
+                    ghcr_token=self.settings.ghcr_token,
+                )
+                await provider.terminate_pod(state.pod_id)
+        elif self.settings.runpod_api_key:
             provider = RunPodProvider(self.settings.runpod_api_key)
             await provider.terminate_pod(state.pod_id)
         clear_active_factory_state(self.settings)
-        return {"status": "terminated", "pod_id": state.pod_id}
+        return {"status": "terminated", "provider": state.provider, "pod_id": state.pod_id}
+
+    async def factory_attach(self) -> dict[str, Any]:
+        """Re-attach to an already-provisioned pod: (re)open the SSH tunnel if needed and report
+        ComfyUI reachability. Recovery path for an interrupted or timed-out ``factory_up``."""
+        state = load_active_factory_state(self.settings)
+        if state is None:
+            return {"status": "idle", "message": "No active factory pod to attach to."}
+
+        tunnel_alive = SSHTunnelManager.is_pid_alive(state.tunnel_pid)
+        if not tunnel_alive:
+            if not state.ssh_host:
+                return {
+                    "status": "unresolved",
+                    "message": (
+                        f"Active state tracks pod {state.pod_id} but has no SSH endpoint yet; "
+                        "re-run factory_up or factory_down."
+                    ),
+                    **state.model_dump(),
+                }
+            tunnel = SSHTunnelManager(
+                state.ssh_host,
+                state.ssh_port,
+                self.settings.resolved_ssh_key(),
+                local_port=state.local_comfy_port,
+            )
+            state.tunnel_pid = tunnel.start_tunnel()
+            save_active_factory_state(state, self.settings)
+            tunnel_alive = True
+
+        comfy_reachable = False
+        try:
+            await self.comfy.system_stats()
+            comfy_reachable = True
+        except Exception:  # noqa: BLE001
+            comfy_reachable = False
+
+        return {
+            "status": "attached",
+            "tunnel_alive": tunnel_alive,
+            "comfy_reachable": comfy_reachable,
+            "comfy_url": f"http://127.0.0.1:{state.local_comfy_port}",
+            **state.model_dump(),
+        }
 
     async def list_local_assets(self) -> dict[str, Any]:
-        datasets = [
-            {"name": d.name, "image_count": len([f for f in d.iterdir() if f.is_file()])}
-            for d in sorted(self.settings.datasets_dir.iterdir())
-            if d.is_dir()
-        ]
+        datasets: list[dict[str, Any]] = []
+        for d in sorted(self.settings.datasets_dir.iterdir()):
+            if not d.is_dir():
+                continue
+            clips_sub = d / "clips"
+            clip_files = [f for f in d.iterdir() if f.is_file() and f.suffix.lower() == ".mp4"]
+            if clips_sub.exists() and clips_sub.is_dir():
+                clip_files.extend(f for f in clips_sub.iterdir() if f.is_file() and f.suffix.lower() == ".mp4")
+            img_files = [
+                f for f in d.iterdir()
+                if f.is_file() and f.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+            ]
+            datasets.append(
+                {
+                    "name": d.name,
+                    "image_count": len(img_files),
+                    "clip_count": len(clip_files),
+                }
+            )
         loras = {
             d.name: [f.name for f in sorted(d.glob("*.safetensors"))]
             for d in sorted(self.settings.loras_dir.iterdir())
             if d.is_dir()
         }
+        root_loras = [f.name for f in sorted(self.settings.loras_dir.glob("*.safetensors"))]
+        if root_loras:
+            loras["_root"] = root_loras
+        lora_architectures: dict[str, str] = {}
+        for folder, files in loras.items():
+            for fname in files:
+                fpath = (self.settings.loras_dir / fname) if folder == "_root" else (self.settings.loras_dir / folder / fname)
+                arch = inspect_lora_architecture(fpath)
+                rel_key = fname if folder == "_root" else f"{folder}/{fname}"
+                lora_architectures[f"{folder}/{fname}"] = arch
+                lora_architectures[rel_key] = arch
+                lora_architectures[f"loras/{rel_key}"] = arch
         character_map: dict[str, dict[str, Any]] = {}
         for char_name, lora_files in loras.items():
             character_map[char_name] = {
                 "name": char_name,
-                "has_flux_lora": any("flux" in f.lower() for f in lora_files),
-                "has_wan22_lora": any("wan" in f.lower() for f in lora_files),
+                "has_flux_lora": any(lora_architectures.get(f"{char_name}/{f}") == "flux" for f in lora_files),
+                "has_wan22_lora": any(lora_architectures.get(f"{char_name}/{f}") == "wan22" for f in lora_files),
+                "has_ltx23_lora": any(lora_architectures.get(f"{char_name}/{f}") == "ltx23" for f in lora_files),
                 "lora_files": lora_files,
                 "dataset_images": 0,
+                "dataset_clips": 0,
             }
         for ds in datasets:
             cname = ds["name"]
             if cname in character_map:
                 character_map[cname]["dataset_images"] = ds["image_count"]
+                character_map[cname]["dataset_clips"] = ds["clip_count"]
             else:
                 character_map[cname] = {
                     "name": cname,
                     "has_flux_lora": False,
                     "has_wan22_lora": False,
+                    "has_ltx23_lora": False,
                     "lora_files": [],
                     "dataset_images": ds["image_count"],
+                    "dataset_clips": ds["clip_count"],
                 }
         characters = [character_map[k] for k in sorted(character_map)]
         workflows = [f.name for f in sorted(self.settings.resolved_workflows_dir().glob("*_pipeline.json"))]
@@ -196,6 +542,7 @@ class FactoryService:
             "characters": characters,
             "datasets": datasets,
             "loras": loras,
+            "lora_architectures": lora_architectures,
             "workflows": workflows,
             "projects": projects,
         }
@@ -207,8 +554,11 @@ class FactoryService:
         local_dataset_dir: str,
         trigger_word: str,
         train_flux: bool = True,
-        train_wan22: bool = True,
+        train_wan22: bool = False,
+        train_ltx23: bool = True,
+        ltx23_steps: int = 1500,
     ) -> dict[str, Any]:
+        touch_session_activity(self.settings)
         trainer = LoRATrainer(self.settings, tunnel=self._active_tunnel())
         record = await trainer.start_lora_training(
             character_name=character_name,
@@ -216,6 +566,8 @@ class FactoryService:
             trigger_word=trigger_word,
             train_flux=train_flux,
             train_wan22=train_wan22,
+            train_ltx23=train_ltx23,
+            ltx23_steps=ltx23_steps,
         )
         return record.model_dump()
 
@@ -227,6 +579,7 @@ class FactoryService:
         return record.model_dump()
 
     async def generate_shot_keyframes(self, **kwargs: Any) -> dict[str, Any]:
+        touch_session_activity(self.settings)
         manifest = await self._director().generate_shot_keyframes(**kwargs)
         return {"status": "awaiting_keyframe_approval", "manifest": manifest.model_dump()}
 
@@ -291,6 +644,7 @@ class FactoryService:
         return {"status": "awaiting_keyframe_approval", "manifest": manifest.model_dump()}
 
     async def approve_and_render_video(self, **kwargs: Any) -> dict[str, Any]:
+        touch_session_activity(self.settings)
         manifest = await self._director().approve_and_render_video(**kwargs)
         return {"status": "rendered", "manifest": manifest.model_dump()}
 
@@ -309,9 +663,16 @@ class FactoryService:
         lora_strength: float = 0.85,
         seed: int = 42,
         require_keyframe_approval: bool = True,
-        use_fast_distill_lora: bool = False,
+        use_fast_distill_lora: bool | None = None,
         last_frame_handoff_shot_id: str | None = None,
+        engine: Literal["wan22", "ltx23"] | None = None,
+        enable_flf2v_guides: bool | None = None,
+        start_guide_strength: float = 1.0,
+        end_guide_strength: float = 0.80,
+        ic_lora_name: str | None = None,
+        ic_lora_strength: float = 0.85,
     ) -> dict[str, Any]:
+        touch_session_activity(self.settings)
         director = self._director()
         manifest = await director.generate_shot_keyframes(
             project_name=project_name,
@@ -340,14 +701,22 @@ class FactoryService:
             use_fast_distill_lora=use_fast_distill_lora,
             lora_strength=lora_strength,
             seed=seed,
+            engine=engine,
+            enable_flf2v_guides=enable_flf2v_guides,
+            start_guide_strength=start_guide_strength,
+            end_guide_strength=end_guide_strength,
+            ic_lora_name=ic_lora_name,
+            ic_lora_strength=ic_lora_strength,
         )
         return {"status": "rendered", "manifest": rendered.model_dump()}
 
     async def extract_and_repair_frame(self, **kwargs: Any) -> dict[str, Any]:
+        touch_session_activity(self.settings)
         ckpt = await self._director().extract_and_repair_frame(**kwargs)
         return {"status": "frame_repaired", "checkpoint": ckpt.model_dump()}
 
     async def continue_from_repaired_frame(self, **kwargs: Any) -> dict[str, Any]:
+        touch_session_activity(self.settings)
         branch = await self._director().continue_from_repaired_frame(**kwargs)
         return {"status": "branch_rendered", "branch": branch.model_dump()}
 
@@ -404,10 +773,43 @@ class FactoryService:
         if active_project:
             pdir = self.settings.outputs_dir / active_project
             bible_path = pdir / "project.json"
+            bible_shot_lookup: dict[str, dict[str, Any]] = {}
             if bible_path.exists():
                 try:
                     raw_bible = json.loads(bible_path.read_text(encoding="utf-8"))
                     resolve_scene_continuity(raw_bible)
+                    char_engine_by_id = {
+                        c.get("id"): (c.get("casting", {}).get("nairobiwood", {}).get("video_engine") or None)
+                        for c in raw_bible.get("assets", {}).get("characters", [])
+                    }
+                    for sc in raw_bible.get("scenes", []):
+                        beats_list = sc.get("beats") or []
+                        beats_by_id = {b.get("id"): b for b in beats_list if isinstance(b, dict) and b.get("id")}
+                        for s_idx, sh in enumerate(sc.get("shots") or []):
+                            sid = sh.get("id")
+                            if not sid:
+                                continue
+                            vid = sh.get("video") or {}
+                            spoken_parts: list[str] = []
+                            for bid in sh.get("beat_ids") or []:
+                                b = beats_by_id.get(bid)
+                                if b and b.get("spoken_text"):
+                                    spoken_parts.append(str(b["spoken_text"]).strip())
+                            for cand in (sh.get("spoken_text"), sh.get("dialogue"), vid.get("spoken_text"), vid.get("dialogue")):
+                                if cand and str(cand).strip() and str(cand).strip() not in spoken_parts:
+                                    spoken_parts.append(str(cand).strip())
+                            if not spoken_parts and not sh.get("beat_ids") and s_idx < len(beats_list):
+                                fb_sp = beats_list[s_idx].get("spoken_text")
+                                if fb_sp:
+                                    spoken_parts.append(str(fb_sp).strip())
+                            cue = str(vid.get("audio_cue") or sh.get("audio_cue") or "").strip()
+                            bound_cids = (sh.get("bindings") or {}).get("character_ids") or sc.get("character_ids") or []
+                            prim_engine = char_engine_by_id.get(bound_cids[0]) if bound_cids else None
+                            bible_shot_lookup[sid] = {
+                                "spoken_text": " / ".join(spoken_parts) if spoken_parts else None,
+                                "audio_cue": cue,
+                                "video_engine": prim_engine,
+                            }
                     bible_summary = {
                         "title": raw_bible.get("project", {}).get("title") or active_project,
                         "logline": raw_bible.get("project", {}).get("logline") or "",
@@ -442,6 +844,7 @@ class FactoryService:
                                     "master_portrait_path": bchar.get("casting", {}).get("master_portrait_path"),
                                     "has_flux_lora": False,
                                     "has_wan22_lora": False,
+                                    "has_ltx23_lora": False,
                                     "lora_files": [],
                                     "dataset_images": len(bchar.get("casting", {}).get("user_reference_photos") or []),
                                 }
@@ -462,21 +865,36 @@ class FactoryService:
                 except Exception:  # noqa: BLE001
                     pass
 
+            def _backfill_from_bible(d: dict[str, Any]) -> dict[str, Any]:
+                b_info = bible_shot_lookup.get(d.get("shot_id") or "")
+                if not b_info:
+                    return d
+                if not d.get("spoken_text") and b_info.get("spoken_text"):
+                    d["spoken_text"] = b_info["spoken_text"]
+                if not d.get("audio_cue") and b_info.get("audio_cue"):
+                    d["audio_cue"] = b_info["audio_cue"]
+                if b_info.get("video_engine") in ("wan22", "ltx23"):
+                    d["engine"] = b_info["video_engine"]
+                return d
+
             for sid in shot_ids:
                 mp = pdir / "shots" / sid / "shot.manifest.json"
                 if mp.exists():
                     sm_obj = ShotManifest.model_validate_json(mp.read_text(encoding="utf-8"))
-                    storyboard.append(sm_obj.model_dump())
+                    storyboard.append(_backfill_from_bible(sm_obj.model_dump()))
 
             if not active_shot and shot_ids:
                 active_shot = shot_ids[0]
             if active_shot:
                 m_path = pdir / "shots" / active_shot / "shot.manifest.json"
                 if m_path.exists():
-                    manifest_data = ShotManifest.model_validate_json(m_path.read_text(encoding="utf-8")).model_dump()
+                    manifest_data = _backfill_from_bible(
+                        ShotManifest.model_validate_json(m_path.read_text(encoding="utf-8")).model_dump()
+                    )
 
         return {
             "factory": status,
+            "active_session": load_active_session(self.settings),
             "studio_url": f"http://127.0.0.1:{self.settings.studio_http_port}",
             "assets": assets,
             "active_project": active_project,

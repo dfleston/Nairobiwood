@@ -147,6 +147,29 @@ body {
   color: #d97706;
 }
 
+.badge-err {
+  border-color: #dc2626;
+  color: #dc2626;
+}
+
+.boot-preflight {
+  background: var(--surface-1);
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.boot-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .tablist {
   display: flex;
   overflow-x: auto;

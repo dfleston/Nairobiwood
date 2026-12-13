@@ -10,6 +10,8 @@ from mcp.types import CallToolResult, TextContent
 
 from comfy_factory_mcp.config import FactorySettings
 from comfy_factory_mcp.service import FactoryService
+from comfy_factory_mcp.studio_init import SessionWizard
+from comfy_factory_mcp.video_prep import CaptionTemplateArch
 from comfy_factory_mcp.web_studio import ensure_background_studio_server, load_director_html
 
 APP_URI = "ui://comfy-factory/director.html"
@@ -74,22 +76,117 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             state,
         )
 
+    @mcp.prompt(
+        name="factory_init",
+        description="4-step Nairobiwood Session Boot Wizard & Pre-Flight Prompt Window",
+    )
+    def factory_init_prompt(
+        topology: str = "mixed_hybrid",
+        mode: str = "inference",
+        objective: str = "A1",
+        project_name: str = "",
+        character_id: str = "",
+        duration_sec: float = 5.0,
+    ) -> str:
+        wizard = SessionWizard(svc.settings)
+        eval_res = wizard.evaluate(
+            topology=topology,
+            mode=mode,
+            objective=objective,
+            project_name=project_name or None,
+            character_id=character_id or None,
+            duration_sec=duration_sec,
+        )
+        return (
+            f"{eval_res['wizard_prompt_markdown']}\n\n"
+            f"Pre-flight status: `{eval_res['status']}`\n"
+            f"Resolved config:\n```json\n{json.dumps(eval_res['resolved_config'], indent=2)}\n```\n"
+            "Call tool `factory_init(shorthand=..., confirm=True)` once selections are confirmed."
+        )
+
+    @mcp.tool(
+        name="factory_init",
+        title="Initialize Studio Session (Pre-Flight Wizard)",
+        description=(
+            "Run the deterministic 4-step Session Boot Wizard and 4 pre-flight checks "
+            "(LoRA<->Engine compatibility, dataset/disentangled schema, 8k+1 frame snap, 30m idle safeguard) "
+            "before launching factory_up or offline Director Studio."
+        ),
+        meta=INLINE_META,
+    )
+    async def factory_init(
+        shorthand: str | None = None,
+        topology: str | None = None,
+        mode: str | None = None,
+        objective: str | None = None,
+        project_name: str | None = None,
+        character_id: str | None = None,
+        trigger_word: str | None = None,
+        duration_sec: float | None = None,
+        resolution: str | None = None,
+        idle_shutdown_minutes: int | None = None,
+        allow_zero_lora_fallback: bool = False,
+        overrides: dict[str, Any] | None = None,
+        confirm: bool = False,
+        provider: Literal["runpod", "vastai"] | None = None,
+        gpu_filter: str = "L40S|RTX 6000Ada|RTX 6000 Ada|H100|A100|RTX PRO 6000|A40",
+        max_price_hr: float = 2.29,
+        network_volume_id: str | None = None,
+        bootstrap_models: bool = True,
+    ) -> CallToolResult:
+        res = await svc.factory_init(
+            shorthand=shorthand,
+            topology=topology,
+            mode=mode,
+            objective=objective,
+            project_name=project_name,
+            character_id=character_id,
+            trigger_word=trigger_word,
+            duration_sec=duration_sec,
+            resolution=resolution,
+            idle_shutdown_minutes=idle_shutdown_minutes,
+            allow_zero_lora_fallback=allow_zero_lora_fallback,
+            overrides=overrides,
+            confirm=confirm,
+            provider=provider,
+            gpu_filter=gpu_filter,
+            max_price_hr=max_price_hr,
+            network_volume_id=network_volume_id,
+            bootstrap_models=bootstrap_models,
+        )
+        proj = res.get("resolved_config", {}).get("project_globals", {}).get("project_name")
+        state = await svc.get_studio_state(project_name=proj)
+        state["last_action"] = res
+        state["boot_wizard"] = res
+        summary = (
+            f"factory_init status={res['status']} "
+            f"(objective={res['resolved_config']['session']['objective']}, "
+            f"topology={res['resolved_config']['session']['topology']})"
+        )
+        if res.get("blocking_errors"):
+            summary += f" | blocked: {'; '.join(res['blocking_errors'])}"
+        elif res.get("missing_fields"):
+            summary += f" | needs_input: {', '.join(res['missing_fields'])}"
+        return _tool_result(summary, state)
+
     @mcp.tool(
         name="factory_status",
-        description="Return active RunPod GPU status, hourly rate, SSH tunnel health, and ComfyUI reachability.",
+        description="Return active RunPod or Vast.ai GPU status, hourly rate, SSH tunnel health, and ComfyUI reachability.",
     )
     async def factory_status() -> str:
         return json.dumps(await svc.factory_status(), indent=2)
 
     @mcp.tool(
         name="factory_up",
-        description="Provision a RunPod Secure Cloud GPU pod (>=48GB VRAM, SSH-only), bootstrap ComfyUI over SSH, and start localhost:8188 tunnel.",
+        description="Provision a RunPod or Vast.ai GPU instance (>=48GB VRAM, SSH-only), bootstrap ComfyUI over SSH, and start localhost:8188 tunnel.",
     )
     async def factory_up(
-        gpu_filter: str = "A100|H100|RTX PRO 6000|L40S|RTX 6000 Ada",
+        gpu_filter: str = "L40S|RTX 6000Ada|RTX 6000 Ada|H100|A100|RTX PRO 6000|A40",
         max_price_hr: float = 2.29,
         network_volume_id: str | None = None,
         bootstrap_models: bool = True,
+        provider: Literal["runpod", "vastai"] | None = None,
+        engine: Literal["wan22", "ltx23"] = "ltx23",
     ) -> str:
         return json.dumps(
             await svc.factory_up(
@@ -97,16 +194,28 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
                 max_price_hr=max_price_hr,
                 network_volume_id=network_volume_id,
                 bootstrap_models=bootstrap_models,
+                provider=provider,
+                engine=engine,
             ),
             indent=2,
         )
 
     @mcp.tool(
         name="factory_down",
-        description="Terminate the active RunPod GPU pod and close local SSH tunnels immediately.",
+        description="Terminate the active RunPod or Vast.ai GPU instance and close local SSH tunnels immediately.",
     )
     async def factory_down() -> str:
         return json.dumps(await svc.factory_down(), indent=2)
+
+    @mcp.tool(
+        name="factory_attach",
+        description=(
+            "Re-attach to an already-provisioned factory pod: reopen the SSH tunnel if it dropped and "
+            "report ComfyUI reachability. Recovery path after an interrupted or timed-out factory_up."
+        ),
+    )
+    async def factory_attach() -> str:
+        return json.dumps(await svc.factory_attach(), indent=2)
 
     @mcp.tool(
         name="list_local_assets",
@@ -116,15 +225,52 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         return json.dumps(await svc.list_local_assets(), indent=2)
 
     @mcp.tool(
+        name="prepare_training_videos",
+        description=(
+            "Slice a folder of raw .mp4 videos at native FPS into 8n+1 training clips in clips/ "
+            "(97f for <=45fps, 217f for >45fps, dropping short tails) and optionally emit an "
+            "unfilled Disentangled Caption JSON template (dataset_manifest.template.json)."
+        ),
+    )
+    async def prepare_training_videos(
+        source_dir: str,
+        output_dir: str | None = None,
+        character_name: str | None = None,
+        trigger_word: str | None = None,
+        high_fps_threshold: float = 45.0,
+        standard_target_frames: int = 97,
+        high_fps_target_frames: int = 217,
+        crf: int = 17,
+        split_on_scene_cuts: bool = False,
+        caption_template: CaptionTemplateArch = "none",
+        write_aitoolkit_config: bool = False,
+    ) -> str:
+        res = await svc.prepare_training_videos(
+            source_dir=source_dir,
+            output_dir=output_dir,
+            character_name=character_name,
+            trigger_word=trigger_word,
+            high_fps_threshold=high_fps_threshold,
+            standard_target_frames=standard_target_frames,
+            high_fps_target_frames=high_fps_target_frames,
+            crf=crf,
+            split_on_scene_cuts=split_on_scene_cuts,
+            caption_template=caption_template,
+            write_aitoolkit_config=write_aitoolkit_config,
+        )
+        return json.dumps(res, indent=2)
+
+    @mcp.tool(
         name="start_lora_training",
-        description="Upload 15-40 reference images to remote /dev/shm and launch detached FLUX + Wan 2.2 LoRA training.",
+        description="Upload 15-40 reference images to remote /dev/shm and launch detached FLUX, Wan 2.2, and/or LTX-2.3 LoRA training.",
     )
     async def start_lora_training(
         character_name: str,
         local_dataset_dir: str,
         trigger_word: str,
         train_flux: bool = True,
-        train_wan22: bool = True,
+        train_wan22: bool = False,
+        train_ltx23: bool = True,
     ) -> str:
         res = await svc.start_lora_training(
             character_name=character_name,
@@ -132,6 +278,7 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             trigger_word=trigger_word,
             train_flux=train_flux,
             train_wan22=train_wan22,
+            train_ltx23=train_ltx23,
         )
         return json.dumps(res, indent=2)
 
@@ -303,7 +450,10 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
     @mcp.tool(
         name="approve_and_render_video",
         title="Approve & Render Video",
-        description="Approve Start/End keyframes, unload FLUX VRAM, and render the Wan 2.2 MoE video shot.",
+        description=(
+            "Approve Start/End keyframes and render LTX-2.3 joint AV (25-step hero dev + FLF2V guides by default) "
+            "or Wan 2.2 MoE video."
+        ),
         meta=INLINE_META,
     )
     async def approve_and_render_video(
@@ -313,9 +463,15 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         duration_sec: float = 5.0,
         driving_video_path: str | None = None,
         audio_wav_path: str | None = None,
-        use_fast_distill_lora: bool = False,
+        use_fast_distill_lora: bool | None = None,
         lora_strength: float | None = None,
         seed: int | None = None,
+        engine: Literal["wan22", "ltx23"] | None = None,
+        enable_flf2v_guides: bool | None = None,
+        start_guide_strength: float = 1.0,
+        end_guide_strength: float = 0.80,
+        ic_lora_name: str | None = None,
+        ic_lora_strength: float = 0.85,
     ) -> CallToolResult:
         res = await svc.approve_and_render_video(
             project_name=project_name,
@@ -327,18 +483,25 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             use_fast_distill_lora=use_fast_distill_lora,
             lora_strength=lora_strength,
             seed=seed,
+            engine=engine,
+            enable_flf2v_guides=enable_flf2v_guides,
+            start_guide_strength=start_guide_strength,
+            end_guide_strength=end_guide_strength,
+            ic_lora_name=ic_lora_name,
+            ic_lora_strength=ic_lora_strength,
         )
         state = await svc.get_studio_state(project_name=project_name, shot_id=shot_id)
         state["requested_tab"] = "timeline"
         state["last_action"] = res
-        return _tool_result(f"Rendered Wan 2.2 shot '{project_name}/{shot_id}'.", state)
+        resolved_eng = res.get("manifest", {}).get("engine", engine or "auto")
+        return _tool_result(f"Rendered {resolved_eng} shot '{project_name}/{shot_id}'.", state)
 
     @mcp.tool(
         name="render_shot",
         title="Render Shot",
         description=(
             "Generate Start/End keyframes and either pause for review in Director Studio "
-            "(require_keyframe_approval=True) or render Wan 2.2 immediately."
+            "(require_keyframe_approval=True) or render Wan 2.2 / LTX-2.3 immediately."
         ),
         meta=INLINE_META,
     )
@@ -355,8 +518,14 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         lora_strength: float = 0.85,
         seed: int = 42,
         require_keyframe_approval: bool = True,
-        use_fast_distill_lora: bool = False,
+        use_fast_distill_lora: bool | None = None,
         last_frame_handoff_shot_id: str | None = None,
+        engine: Literal["wan22", "ltx23"] | None = None,
+        enable_flf2v_guides: bool | None = None,
+        start_guide_strength: float = 1.0,
+        end_guide_strength: float = 0.80,
+        ic_lora_name: str | None = None,
+        ic_lora_strength: float = 0.85,
     ) -> CallToolResult:
         res = await svc.render_shot(
             project_name=project_name,
@@ -373,6 +542,12 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             require_keyframe_approval=require_keyframe_approval,
             use_fast_distill_lora=use_fast_distill_lora,
             last_frame_handoff_shot_id=last_frame_handoff_shot_id,
+            engine=engine,
+            enable_flf2v_guides=enable_flf2v_guides,
+            start_guide_strength=start_guide_strength,
+            end_guide_strength=end_guide_strength,
+            ic_lora_name=ic_lora_name,
+            ic_lora_strength=ic_lora_strength,
         )
         state = await svc.get_studio_state(project_name=project_name, shot_id=shot_id)
         state["requested_tab"] = "keyframes" if require_keyframe_approval else "timeline"

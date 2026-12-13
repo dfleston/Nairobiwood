@@ -11,9 +11,12 @@ from PIL import Image
 
 from comfy_factory_mcp.comfy_client import ComfyUIClient
 from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs
+from comfy_factory_mcp.lora_trainer import LoRATrainer
+from comfy_factory_mcp.models import CharacterSpec
 from comfy_factory_mcp.qa_metrics import FFMPEG_BIN, probe_media_info
 from comfy_factory_mcp.shot_director import (
     ShotDirector,
+    compute_ltx_shot_frames,
     compute_wan_continuation_frames,
     compute_wan_shot_frames,
 )
@@ -97,6 +100,10 @@ class FakeComfyClient(ComfyUIClient):
     async def free_vram(self, unload_models: bool = True, free_memory: bool = True) -> None:
         self.freed_vram += 1
 
+    async def upload_image(self, image_path: Path, subfolder: str = "") -> str:
+        assert image_path.exists()
+        return f"{subfolder}/{image_path.name}" if subfolder else image_path.name
+
     async def queue_and_wait(self, workflow: dict, *, timeout_sec: float = 900.0) -> dict:
         self.queued.append(workflow)
         return {"ok": True}
@@ -141,11 +148,12 @@ async def test_keyframe_gate_and_pause_and_pivot_flow(tmp_path: Path) -> None:
     assert rerolled.keyframes.approved is False
     assert rerolled.keyframes.seed != kf_manifest.keyframes.seed
 
-    # 3. Approve & Render Video
+    # 3. Approve & Render Video (explicitly exercising Wan 2.2 path & 4k+1 continuation)
     rendered = await director.approve_and_render_video(
         project_name="pilot",
         shot_id="shot_01",
         duration_sec=3.375,
+        engine="wan22",
     )
     assert comfy.freed_vram >= 1
     assert rendered.keyframes.approved is True
@@ -179,6 +187,7 @@ async def test_keyframe_gate_and_pause_and_pivot_flow(tmp_path: Path) -> None:
         character_name="elena",
         mode="pivot",
         continuation_prompt="looks suspiciously toward the door",
+        engine="wan22",
     )
     assert pivot_branch.wan_frames_requested == 37
     assert pivot_branch.tail_frames_kept == 36
@@ -195,3 +204,103 @@ async def test_keyframe_gate_and_pause_and_pivot_flow(tmp_path: Path) -> None:
     assert lip_branch.mode == "lipsync"
     assert Path(lip_branch.branched_preview_path).exists()
     assert len(tunnel.purged_paths) > 0
+
+
+async def test_ltx23_shot_math_dev25_and_lean_lora_script(tmp_path: Path) -> None:
+    assert compute_ltx_shot_frames(5.0, 24) == 121
+    for dur in (2.0, 3.375, 5.0):
+        assert (compute_ltx_shot_frames(dur, 24) - 1) % 8 == 0
+
+    workflows_dir = Path(__file__).resolve().parents[2] / "workflows"
+    settings = FactorySettings(factory_data_dir=tmp_path / "factory")
+    ensure_data_dirs(settings)
+    (settings.loras_dir / "leinad").mkdir(parents=True, exist_ok=True)
+    (settings.loras_dir / "leinad" / "leinad_ltx23.safetensors").write_bytes(b"stub")
+
+    tunnel = FakeTunnel(tmp_path)
+    comfy = FakeComfyClient(workflows_dir)
+    director = ShotDirector(settings, comfy, tunnel=tunnel)  # type: ignore[arg-type]
+
+    kf = await director.generate_shot_keyframes(
+        project_name="ltx_test",
+        shot_id="sh01",
+        character_name="leinad",
+        start_prompt="close-up on overpass",
+    )
+    kf.characters = [CharacterSpec(name="leinad", trigger_word="leinad", mode="lora")]
+    director.save_shot_manifest(director.shot_dir("ltx_test", "sh01"), kf)
+
+    rendered = await director.approve_and_render_video(
+        project_name="ltx_test",
+        shot_id="sh01",
+        prompt="rain falls in close-up as he speaks",
+        duration_sec=5.0,
+        use_fast_distill_lora=False,
+    )
+    assert rendered.engine == "ltx23"
+    assert rendered.prompt.startswith("leinad, ")
+
+    wf = comfy.queued[-1]
+    assert "2" not in wf  # Distilled LoRA bypassed in 25-step dev mode
+    assert "3" in wf and "leinad_ltx23.safetensors" in wf["3"]["inputs"]["lora_name"]
+    assert wf["20"]["inputs"]["steps"] == 25
+    assert wf["21"]["inputs"]["cfg"] == 3.0
+    assert wf["35"]["class_type"] == "LTXVTiledVAEDecode"
+    assert wf["35"]["inputs"]["working_dtype"] == "float32"
+    assert wf["17"]["class_type"] == "LTXVAddGuide"
+    assert wf["17"]["inputs"]["strength"] == 1.0
+    assert wf["24"]["class_type"] == "LTXVCropGuides"
+    assert wf["34"]["class_type"] == "LTXVCropGuides"
+    assert "9" not in wf and "40" not in wf and "41" not in wf
+    assert "301" not in wf
+    assert all("CharacterSheet" not in str(n.get("inputs", {}).get("lora_name", "")) for n in wf.values())
+
+    # Test FLF2V End Keyframe + default Hero Dev (use_fast_distill_lora=None -> False) + IC-LoRA
+    kf_flf = await director.generate_shot_keyframes(
+        project_name="ltx_test",
+        shot_id="sh02_flf2v",
+        character_name="leinad",
+        start_prompt="close-up looking left",
+        end_prompt="close-up looking right",
+    )
+    kf_flf.characters = [CharacterSpec(name="leinad", trigger_word="leinad", mode="lora")]
+    director.save_shot_manifest(director.shot_dir("ltx_test", "sh02_flf2v"), kf_flf)
+
+    await director.approve_and_render_video(
+        project_name="ltx_test",
+        shot_id="sh02_flf2v",
+        prompt="slowly turns head toward camera",
+        duration_sec=5.0,
+        engine="ltx23",
+        ic_lora_name="ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
+    )
+    wf_flf = comfy.queued[-1]
+    assert "2" not in wf_flf  # Defaults to 25-step hero dev on ltx23
+    assert wf_flf["20"]["inputs"]["steps"] == 25
+    assert wf_flf["21"]["inputs"]["cfg"] == 3.0
+    assert wf_flf["17"]["inputs"]["strength"] == 1.0
+    assert wf_flf["40"]["class_type"] == "LTXVAddGuide"
+    assert wf_flf["40"]["inputs"]["frame_idx"] == -1
+    assert wf_flf["40"]["inputs"]["strength"] == 0.8
+    assert wf_flf["41"]["class_type"] == "LTXVAddGuide"
+    assert wf_flf["41"]["inputs"]["frame_idx"] == -1
+    assert wf_flf["34"]["class_type"] == "LTXVCropGuides"
+    assert wf_flf["35"]["inputs"]["latents"] == ["34", 2]
+    assert wf_flf["35"]["inputs"]["working_dtype"] == "float32"
+    assert "301" in wf_flf and "ic-lora-union-control" in wf_flf["301"]["inputs"]["lora_name"]
+
+    script = LoRATrainer.build_remote_training_script(
+        job_id="job_1",
+        character_name="leinad",
+        trigger_word="leinad",
+        remote_dataset_dir="/dev/shm/factory_scratch/datasets/job_1",
+        remote_job_dir="/dev/shm/factory_scratch/jobs/job_1",
+        train_flux=False,
+        train_wan22=False,
+        train_ltx23=True,
+    )
+    assert "rank: 32" in script
+    assert "type: first_frame" in script
+    assert "probability: 0.5" in script
+    assert "[1024, 1024, 1]" in script
+    assert "Qwen" not in script

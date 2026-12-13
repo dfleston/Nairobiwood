@@ -45,3 +45,5 @@ mcp-app/node_modules/
 .active_factory.json
 tmp/
 scratch/
+
+.env.local

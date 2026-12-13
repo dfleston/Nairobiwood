@@ -15,6 +15,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Respon
 from starlette.routing import Route
 
 from comfy_factory_mcp.config import FactorySettings, resolve_safe_path
+from comfy_factory_mcp.lora_compat import validate_engine_lora_compatibility
 from comfy_factory_mcp.service import FactoryService
 
 _STUDIO_THREAD: threading.Thread | None = None
@@ -87,9 +88,17 @@ def create_web_studio_app(
             return state
 
         dispatch: dict[str, Any] = {
+            "factory_init": lambda p: _with_studio_state(
+                svc.factory_init(**p),
+                p.get("project_name"),
+                None,
+                None,
+            ),
+            "prepare_training_videos": lambda p: svc.prepare_training_videos(**p),
             "factory_status": lambda p: svc.factory_status(),
             "factory_up": lambda p: svc.factory_up(**p),
             "factory_down": lambda p: svc.factory_down(),
+            "factory_attach": lambda p: svc.factory_attach(),
             "list_local_assets": lambda p: svc.list_local_assets(),
             "start_lora_training": lambda p: svc.start_lora_training(**p),
             "get_job_status": lambda p: svc.get_job_status(**p),
@@ -135,10 +144,85 @@ def create_web_studio_app(
         except Exception as exc:  # noqa: BLE001
             return JSONResponse({"error": str(exc)}, status_code=400)
 
+    async def upload_media(request: Request) -> JSONResponse:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            return JSONResponse({"error": "Missing 'file' upload"}, status_code=400)
+        project_name = str(form.get("project_name") or "local_uploads").strip() or "local_uploads"
+        target = str(form.get("target") or "start_frame").strip()
+        filename = Path(getattr(upload, "filename", None) or "upload.bin").name
+        safe_proj = "".join(c for c in project_name if c.isalnum() or c in ("-", "_")) or "local_uploads"
+        if target == "master_portrait":
+            raw_cid = str(form.get("char_id") or "char_custom").strip() or "char_custom"
+            safe_cid = "".join(c for c in raw_cid if c.isalnum() or c in ("-", "_")) or "char_custom"
+            dest_dir = cfg.resolved_data_dir() / "outputs" / safe_proj / "characters" / safe_cid
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_path = dest_dir / "master_portrait.png"
+        elif target == "ltx_lora":
+            dest_dir = cfg.loras_dir / safe_proj
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_path = dest_dir / filename
+        else:
+            dest_dir = cfg.resolved_data_dir() / "outputs" / safe_proj / "uploads"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_path = dest_dir / filename
+        dest_path.write_bytes(await upload.read())
+        return JSONResponse({"ok": True, "path": str(dest_path), "target": target})
+
+    async def save_cast_config(request: Request) -> JSONResponse:
+        body: dict[str, Any] = await request.json() if await request.body() else {}
+        project_name = str(body.get("project_name") or "").strip()
+        character = str(body.get("character") or "default").strip()
+        video_engine = str(body.get("video_engine") or "ltx23").strip()
+        if video_engine not in ("wan22", "ltx23"):
+            return JSONResponse({"error": f"Unsupported video_engine: {video_engine}"}, status_code=400)
+        ltx_lora = str(body.get("ltx_lora") or body.get("video_lora") or body.get("wan_lora") or "").strip()
+        if not project_name:
+            return JSONResponse({"error": "Missing project_name"}, status_code=400)
+        if ltx_lora:
+            try:
+                resolved_lora = resolve_safe_path(ltx_lora, cfg, must_exist=True)
+            except (ValueError, FileNotFoundError) as exc:
+                return JSONResponse({"error": f"LoRA file not found: {exc}"}, status_code=400)
+            ok_compat, arch, reason = validate_engine_lora_compatibility(video_engine, resolved_lora)  # type: ignore[arg-type]
+            if not ok_compat:
+                return JSONResponse({"error": reason, "detected_arch": arch}, status_code=400)
+        proj_json = cfg.resolved_data_dir() / "outputs" / project_name / "project.json"
+        if not proj_json.exists():
+            return JSONResponse({"error": f"project.json not found for {project_name}"}, status_code=404)
+        import json as _json
+        data = _json.loads(proj_json.read_text(encoding="utf-8"))
+        cast_cfg = data.setdefault("ltx_casting", {})
+        cast_cfg[character] = {"video_engine": video_engine, "ltx_lora": ltx_lora}
+        for ch in data.get("assets", {}).get("characters", []):
+            cname = str(ch.get("name") or "")
+            cid = str(ch.get("id") or "")
+            if character.lower() in (cname.lower(), cid.lower(), "default"):
+                casting = ch.setdefault("casting", {})
+                nw = casting.setdefault("nairobiwood", {})
+                nw["video_engine"] = video_engine
+                nw["ltx_lora"] = ltx_lora or None
+                if ltx_lora:
+                    nw["mode"] = "lora"
+                elif casting.get("master_portrait_path"):
+                    nw["mode"] = "kontext_portrait"
+                else:
+                    nw["mode"] = "description_only"
+                mp = str(body.get("master_portrait_path") or "").strip()
+                if mp:
+                    casting["master_portrait_path"] = mp
+        from comfy_factory_mcp.studio_bible import stage_bible_into_comfy_project
+
+        stage_bible_into_comfy_project(data, project_name, cfg)
+        return JSONResponse({"ok": True, "project_name": project_name, "character": character, "video_engine": video_engine, "ltx_lora": ltx_lora})
+
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
         Route("/api/media", media_proxy, methods=["GET"]),
+        Route("/api/upload_media", upload_media, methods=["POST"]),
+        Route("/api/cast_config", save_cast_config, methods=["POST"]),
         Route("/api/tool/{tool_name}", call_tool_api, methods=["POST"]),
     ]
     return Starlette(routes=routes)

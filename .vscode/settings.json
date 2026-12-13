@@ -1,0 +1,39 @@
+{
+    "python.defaultInterpreterPath": "./venv/bin/python",
+    "python.terminal.activateEnvironment": true,
+    "python.terminal.executeInFileDir": true,
+    "python.venvPath": "./venv",
+    "terminal.integrated.env.osx": {
+        "PATH": "./venv/bin:${env:PATH}"
+    },
+    "agent.restrictions": {
+        "allowCodeModification": false,
+        "allowScriptCreation": false,
+        "allowParallelExecution": false,
+        "enforceArchitectureUsage": true,
+        "requireErrorReporting": true
+    },
+    "files.readonlyInclude": {
+        "**/*.py": true,
+        "**/*.js": true,
+        "**/*.ts": true,
+        "**/*.json": true,
+        "**/*.md": true
+    },
+    "files.exclude": {
+        "**/__pycache__": true,
+        "**/*.pyc": true,
+        "**/generated_*": true,
+        "**/temp_*": true,
+        "**/*.tmp": true,
+        "**/*.log": true
+    },
+    "files.watcherExclude": {
+        "**/generated_*/**": true,
+        "**/temp_*/**": true
+    },
+    "search.exclude": {
+        "**/generated_*/**": true,
+        "**/temp_*/**": true
+    }
+}

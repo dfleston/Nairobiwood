@@ -1,0 +1,39 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Nairobiwood MCP Server",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/mcp-server/src/comfy_factory_mcp/server.py",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/mcp-server/src"
+            }
+        },
+        {
+            "name": "Nairobiwood CLI",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/mcp-server/src/comfy_factory_mcp/cli.py",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "args": ["--help"],
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/mcp-server/src"
+            }
+        },
+        {
+            "name": "Nairobiwood Studio Server",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/mcp-server/src/comfy_factory_mcp/web_studio.py",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/mcp-server/src"
+            }
+        }
+    ]
+}

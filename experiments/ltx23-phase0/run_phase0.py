@@ -46,9 +46,16 @@ DEFAULT_ZURI_PORTRAIT = CHAR_BASE / "char_zuri_vance" / "master_portrait.png"
 class LTX23VastProvider(VastAIProvider):
     """Vast.ai provider subclass configured for LTX-2.3 + Best-Face-ID Phase 0."""
 
-    def __init__(self, *args: Any, disk_gb: int = 160, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        disk_gb: int = 160,
+        extra_env: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.disk_gb = int(disk_gb)
+        self.extra_env = dict(extra_env or {})
 
     @staticmethod
     def _build_onstart_script() -> str:
@@ -58,13 +65,15 @@ class LTX23VastProvider(VastAIProvider):
             "grep -qxF \"$PUBLIC_KEY\" /root/.ssh/authorized_keys 2>/dev/null || "
             "printf '%s\\n' \"$PUBLIC_KEY\" >> /root/.ssh/authorized_keys; "
             "chmod 600 /root/.ssh/authorized_keys; fi; "
-            "env | grep -E '^(HF_|COMFYUI_|PATH=|VIRTUAL_ENV=)' >> /etc/environment || true; "
-            "if [ -f /opt/bootstrap_ltx23.sh ] && "
+            "env | grep -E '^(HF_|COMFYUI_|SKIP_COMFY_BOOTSTRAP|AI_TOOLKIT_|PATH=|VIRTUAL_ENV=)' >> /etc/environment || true; "
+            "if [ -x /opt/start_ltx23_services.sh ]; then "
+            "/opt/start_ltx23_services.sh; "
+            "elif [ -f /opt/bootstrap_ltx23.sh ] && "
             "! pgrep -f 'main\\.py --listen|bootstrap_ltx23\\.sh' >/dev/null 2>&1; then "
             "nohup bash -c 'PATH=/opt/venv/bin:/root/.local/bin:$PATH /opt/bootstrap_ltx23.sh "
             "> /tmp/bootstrap_ltx23.log 2>&1 && "
             "cd /opt/ComfyUI && exec /opt/venv/bin/python3 main.py --listen 127.0.0.1 "
-            "--port 8188 --disable-metadata > /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & fi"
+            "--port 8188 --disable-metadata --reserve-vram 14 > /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & fi"
         )
 
     async def provision_pod(
@@ -81,6 +90,7 @@ class LTX23VastProvider(VastAIProvider):
     ) -> dict[str, Any]:
         await self.ensure_ssh_key(ssh_public_key)
         env_map: dict[str, str] = {
+            **{str(k): str(v) for k, v in self.extra_env.items() if str(v).strip()},
             "PUBLIC_KEY": ssh_public_key.strip(),
             "HF_HUB_ENABLE_HF_TRANSFER": "1",
         }
@@ -117,6 +127,13 @@ def _read_ssh_public_key(settings: FactorySettings) -> str:
 async def wait_for_ltx23_comfy(tunnel: SSHTunnelManager, timeout_sec: float = 1800.0) -> None:
     """Wait for SSH, model bootstrap (~47 GB), and ComfyUI 127.0.0.1:8188 readiness."""
     await tunnel.wait_for_ssh_ready(timeout_sec=360.0)
+    patch_out = await tunnel.run_remote(
+        "sed -i 's/^EXTRA_RESERVED_VRAM = 400 \\* 1024 \\* 1024/"
+        "EXTRA_RESERVED_VRAM = 14 * 1024 * 1024 * 1024/' "
+        "/opt/ComfyUI/comfy/model_management.py && "
+        "grep -n 'EXTRA_RESERVED_VRAM =' /opt/ComfyUI/comfy/model_management.py | head -n 3"
+    )
+    print(f"[phase0] Patched EXTRA_RESERVED_VRAM: {patch_out.strip()}", flush=True)
     print("[phase0] SSH is up; waiting for bootstrap + ComfyUI :8188...", flush=True)
 
     loop = asyncio.get_running_loop()
@@ -162,7 +179,7 @@ async def wait_for_ltx23_comfy(tunnel: SSHTunnelManager, timeout_sec: float = 18
                     "nohup bash -c 'PATH=/opt/venv/bin:/root/.local/bin:$PATH "
                     "/opt/bootstrap_ltx23.sh > /tmp/bootstrap_ltx23.log 2>&1 && "
                     "cd /opt/ComfyUI && exec /opt/venv/bin/python3 main.py --listen 127.0.0.1 "
-                    "--port 8188 --disable-metadata > /tmp/comfyui.log 2>&1' >/dev/null 2>&1 &"
+                    "--port 8188 --disable-metadata --reserve-vram 14 > /tmp/comfyui.log 2>&1' >/dev/null 2>&1 &"
                 )
         await asyncio.sleep(8.0)
 
@@ -400,8 +417,13 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
         await verify_workflow_nodes(base_url, {"1stage": wf_1stage, "2stage": wf_2stage})
 
         sub = f"scratch/{run_id}"
-        remote_d_leston = await comfy_upload(base_url, d_leston_ref, sub)
-        remote_zuri = await comfy_upload(base_url, zuri_ref, sub)
+        remote_d_leston = await comfy_upload(
+            base_url, tunnel, d_leston_ref, sub, remote_name="d_leston.png"
+        )
+        remote_zuri = await comfy_upload(
+            base_url, tunnel, zuri_ref, sub, remote_name="zuri_vance.png"
+        )
+        print(f"[phase0] Uploaded refs: {remote_d_leston}, {remote_zuri}", flush=True)
         comfy = ComfyUIClient(PHASE0_DIR / "workflows", base_url=base_url)
 
         prompt_d_leston = (
@@ -435,88 +457,99 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
         }
 
         # Warmup pass (loads 22B FP8 + Gemma-3 12B once cleanly before timing steady-state shots)
-        print("[phase0] Running 9-frame warmup pass to measure cold weight load time...", flush=True)
-        warmup_wf = _patch_1stage(
-            wf_1stage,
-            ref_image=remote_d_leston,
-            prompt=prompt_d_leston,
-            prefix=f"scratch/{run_id}/warmup",
-            seed=99,
-            width=256,
-            height=256,
-            out_width=256,
-            out_height=256,
-            length=9,
-            sigmas="1.0, 0.725, 0.421875, 0.0",
-        )
-        t0 = time.monotonic()
-        await asyncio.wait_for(comfy.queue_and_wait(warmup_wf), timeout=900.0)
-        results["warmup_cold_load_sec"] = round(time.monotonic() - t0, 2)
-        print(f"[phase0] Warmup complete in {results['warmup_cold_load_sec']}s", flush=True)
-
-        tests = [
-            (
-                "test1_s01_sh02_d_leston_1stage",
-                _patch_1stage(
-                    wf_1stage,
-                    ref_image=remote_d_leston,
-                    prompt=prompt_d_leston,
-                    prefix=f"scratch/{run_id}/test1_d_leston_1stage",
-                    seed=1042,
-                ),
-                "26",
-                OUT_DIR / "test1_s01_sh02_d_leston_1stage.mp4",
-            ),
-            (
-                "test2_s02_sh01_zuri_1stage",
-                _patch_1stage(
-                    wf_1stage,
-                    ref_image=remote_zuri,
-                    prompt=prompt_zuri,
-                    prefix=f"scratch/{run_id}/test2_zuri_1stage",
-                    seed=2043,
-                ),
-                "26",
-                OUT_DIR / "test2_s02_sh01_zuri_1stage.mp4",
-            ),
-            (
-                "test3_s01_sh02_d_leston_2stage",
-                _patch_2stage(
-                    wf_2stage,
-                    ref_image=remote_d_leston,
-                    prompt=prompt_d_leston,
-                    prefix=f"scratch/{run_id}/test3_d_leston_2stage",
-                    seed_stage1=1042,
-                    seed_stage2=42,
-                ),
-                "38",
-                OUT_DIR / "test3_s01_sh02_d_leston_2stage.mp4",
-            ),
-        ]
-
-        for name, wf_payload, vhs_id, local_mp4 in tests:
-            print(f"[phase0] Executing {name}...", flush=True)
-            t_start = time.monotonic()
-            hist = await asyncio.wait_for(comfy.queue_and_wait(wf_payload), timeout=900.0)
-            gpu_sec = round(time.monotonic() - t_start, 2)
-            r_file, r_sub = _extract_video_output(hist, vhs_id)
-            t_dl0 = time.monotonic()
-            await _download_comfy_output(base_url, tunnel, r_file, r_sub, local_mp4)
-            dl_sec = round(time.monotonic() - t_dl0, 2)
-            wall_sec = round(gpu_sec + dl_sec, 2)
-            est_cost = round((gpu_sec / 3600.0) * price_hr, 4) if price_hr else 0.0
-            results["benchmarks"][name] = {
-                "gpu_sec": gpu_sec,
-                "download_sec": dl_sec,
-                "wall_sec": wall_sec,
-                "est_gpu_cost_usd": est_cost,
-                "local_mp4": str(local_mp4),
-                "size_mb": round(local_mp4.stat().st_size / 1e6, 2),
-            }
-            print(
-                f"[phase0] {name} done: gpu={gpu_sec}s wall={wall_sec}s cost=${est_cost:.4f} -> {local_mp4}",
-                flush=True,
+        try:
+            print("[phase0] Running 9-frame warmup pass to measure cold weight load time...", flush=True)
+            warmup_wf = _patch_1stage(
+                wf_1stage,
+                ref_image=remote_d_leston,
+                prompt=prompt_d_leston,
+                prefix=f"scratch/{run_id}/warmup",
+                seed=99,
+                width=256,
+                height=256,
+                out_width=256,
+                out_height=256,
+                length=9,
+                sigmas="1.0, 0.725, 0.421875, 0.0",
             )
+            t0 = time.monotonic()
+            await asyncio.wait_for(comfy.queue_and_wait(warmup_wf), timeout=900.0)
+            results["warmup_cold_load_sec"] = round(time.monotonic() - t0, 2)
+            print(f"[phase0] Warmup complete in {results['warmup_cold_load_sec']}s", flush=True)
+            await comfy.free_vram(unload_models=False, free_memory=True)
+
+            tests = [
+                (
+                    "test1_s01_sh02_d_leston_1stage",
+                    _patch_1stage(
+                        wf_1stage,
+                        ref_image=remote_d_leston,
+                        prompt=prompt_d_leston,
+                        prefix=f"scratch/{run_id}/test1_d_leston_1stage",
+                        seed=1042,
+                    ),
+                    "26",
+                    OUT_DIR / "test1_s01_sh02_d_leston_1stage.mp4",
+                ),
+                (
+                    "test2_s02_sh01_zuri_1stage",
+                    _patch_1stage(
+                        wf_1stage,
+                        ref_image=remote_zuri,
+                        prompt=prompt_zuri,
+                        prefix=f"scratch/{run_id}/test2_zuri_1stage",
+                        seed=2043,
+                    ),
+                    "26",
+                    OUT_DIR / "test2_s02_sh01_zuri_1stage.mp4",
+                ),
+                (
+                    "test3_s01_sh02_d_leston_2stage",
+                    _patch_2stage(
+                        wf_2stage,
+                        ref_image=remote_d_leston,
+                        prompt=prompt_d_leston,
+                        prefix=f"scratch/{run_id}/test3_d_leston_2stage",
+                        seed_stage1=1042,
+                        seed_stage2=42,
+                    ),
+                    "38",
+                    OUT_DIR / "test3_s01_sh02_d_leston_2stage.mp4",
+                ),
+            ]
+
+            for name, wf_payload, vhs_id, local_mp4 in tests:
+                print(f"[phase0] Executing {name}...", flush=True)
+                t_start = time.monotonic()
+                hist = await asyncio.wait_for(comfy.queue_and_wait(wf_payload), timeout=900.0)
+                gpu_sec = round(time.monotonic() - t_start, 2)
+                r_file, r_sub = _extract_video_output(hist, vhs_id)
+                t_dl0 = time.monotonic()
+                await _download_comfy_output(base_url, tunnel, r_file, r_sub, local_mp4)
+                dl_sec = round(time.monotonic() - t_dl0, 2)
+                wall_sec = round(gpu_sec + dl_sec, 2)
+                est_cost = round((gpu_sec / 3600.0) * price_hr, 4) if price_hr else 0.0
+                results["benchmarks"][name] = {
+                    "gpu_sec": gpu_sec,
+                    "download_sec": dl_sec,
+                    "wall_sec": wall_sec,
+                    "est_gpu_cost_usd": est_cost,
+                    "local_mp4": str(local_mp4),
+                    "size_mb": round(local_mp4.stat().st_size / 1e6, 2),
+                }
+                print(
+                    f"[phase0] {name} done: gpu={gpu_sec}s wall={wall_sec}s cost=${est_cost:.4f} -> {local_mp4}",
+                    flush=True,
+                )
+                await comfy.free_vram(unload_models=False, free_memory=True)
+        except Exception:
+            try:
+                comfy_tail = await tunnel.run_remote("tail -n 45 /tmp/comfyui.log 2>/dev/null || true")
+                if comfy_tail.strip():
+                    print(f"[phase0] Remote /tmp/comfyui.log tail:\n{comfy_tail.strip()}", flush=True)
+            except Exception as log_exc:  # noqa: BLE001
+                print(f"[phase0] Could not fetch /tmp/comfyui.log: {log_exc}", flush=True)
+            raise
 
         out_json = OUT_DIR / "benchmark_results.json"
         out_json.write_text(json.dumps(results, indent=2), encoding="utf-8")
@@ -541,9 +574,43 @@ async def run_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
             print(f"[phase0] Pod {pod_id} terminated.", flush=True)
 
 
-async def comfy_upload(base_url: str, local_path: Path, subfolder: str) -> str:
-    comfy = ComfyUIClient(PHASE0_DIR / "workflows", base_url=base_url)
-    return await comfy.upload_image(local_path, subfolder=subfolder, overwrite=True)
+async def comfy_upload(
+    base_url: str,
+    tunnel: SSHTunnelManager,
+    local_path: Path,
+    subfolder: str,
+    *,
+    remote_name: str | None = None,
+) -> str:
+    """Upload an image with distinct filename, long HTTP timeout, and SSH rsync fallback."""
+    upload_name = remote_name or local_path.name
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=180.0) as client:
+                with local_path.open("rb") as f:
+                    resp = await client.post(
+                        f"{base_url}/upload/image",
+                        files={"image": (upload_name, f, "image/png")},
+                        data={"overwrite": "true", "subfolder": subfolder},
+                    )
+                resp.raise_for_status()
+                body = resp.json()
+                name = body.get("name", upload_name)
+                sub = body.get("subfolder", subfolder)
+                return f"{sub}/{name}" if sub else name
+        except Exception as exc:  # noqa: BLE001
+            print(f"[phase0] Upload attempt {attempt + 1} via /upload/image failed: {exc}", flush=True)
+            await asyncio.sleep(2.0)
+
+    # Fallback: direct rsync into physical /opt/ComfyUI/input/scratch/{run_id}/
+    import tempfile
+    import shutil
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        staged = Path(tmpdir) / upload_name
+        shutil.copy2(local_path, staged)
+        await tunnel.rsync_upload(staged, f"/opt/ComfyUI/input/{subfolder}/")
+    return f"{subfolder}/{upload_name}"
 
 
 def parse_args() -> argparse.Namespace:

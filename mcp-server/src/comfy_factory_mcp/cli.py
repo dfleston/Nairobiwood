@@ -20,6 +20,8 @@ async def _cmd_up(args: argparse.Namespace) -> None:
         gpu_filter=args.gpu_filter,
         max_price_hr=args.max_price_hr,
         bootstrap_models=not args.no_bootstrap_models,
+        provider=args.provider,
+        engine=args.engine,
     )
     print(json.dumps(result, indent=2))
 
@@ -27,6 +29,43 @@ async def _cmd_up(args: argparse.Namespace) -> None:
 async def _cmd_down() -> None:
     svc = FactoryService(FactorySettings())
     result = await svc.factory_down()
+    print(json.dumps(result, indent=2))
+
+
+async def _cmd_attach() -> None:
+    svc = FactoryService(FactorySettings())
+    result = await svc.factory_attach()
+    print(json.dumps(result, indent=2))
+
+
+async def _cmd_init(args: argparse.Namespace) -> None:
+    svc = FactoryService(FactorySettings())
+    result = await svc.factory_init(
+        shorthand=args.shorthand,
+        topology=args.topology,
+        mode=args.mode,
+        objective=args.objective,
+        project_name=args.project,
+        character_id=args.character,
+        trigger_word=args.trigger,
+        duration_sec=args.duration,
+        confirm=args.confirm,
+        provider=args.provider,
+    )
+    print(json.dumps(result, indent=2))
+
+
+async def _cmd_prep_videos(args: argparse.Namespace) -> None:
+    svc = FactoryService(FactorySettings())
+    result = await svc.prepare_training_videos(
+        source_dir=args.source_dir,
+        output_dir=args.output_dir,
+        character_name=args.character,
+        trigger_word=args.trigger,
+        split_on_scene_cuts=args.split_on_scene_cuts,
+        caption_template=args.caption_template,
+        write_aitoolkit_config=args.write_aitoolkit_config,
+    )
     print(json.dumps(result, indent=2))
 
 
@@ -43,8 +82,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="nairobiwood-cli")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_up = sub.add_parser("up", help="Provision RunPod GPU pod, bootstrap over SSH, and open tunnel")
-    p_up.add_argument("--gpu-filter", default="L40S|RTX 6000 Ada|A100")
+    p_up = sub.add_parser("up", help="Provision RunPod or Vast.ai GPU instance, bootstrap over SSH, and open tunnel")
+    p_up.add_argument("--provider", choices=["runpod", "vastai"], default=None)
+    p_up.add_argument("--engine", choices=["ltx23", "wan22"], default="ltx23", help="Video engine container to boot (default: ltx23)")
+    p_up.add_argument("--gpu-filter", default="L40S|RTX 6000Ada|RTX 6000 Ada|L40|A100")
     p_up.add_argument("--max-price-hr", type=float, default=1.69)
     p_up.add_argument(
         "--no-bootstrap-models",
@@ -52,17 +93,49 @@ def main() -> None:
         help="Skip background model download during pod boot",
     )
 
-    sub.add_parser("down", help="Terminate RunPod GPU pod and close SSH tunnel")
+    sub.add_parser("down", help="Terminate active GPU pod/instance and close SSH tunnel")
+    sub.add_parser("attach", help="Re-attach to an active pod (reopen SSH tunnel, report ComfyUI)")
     sub.add_parser("status", help="Show active factory status")
     sub.add_parser("studio", help="Launch Director Studio web server on 127.0.0.1:8190")
+
+    p_init = sub.add_parser("init", help="Run the 4-step Session Boot Wizard and pre-flight validation")
+    p_init.add_argument("--shorthand", default=None)
+    p_init.add_argument("--topology", default=None)
+    p_init.add_argument("--mode", default=None)
+    p_init.add_argument("--objective", default=None)
+    p_init.add_argument("--project", default=None)
+    p_init.add_argument("--character", default=None)
+    p_init.add_argument("--trigger", default=None)
+    p_init.add_argument("--duration", type=float, default=None)
+    p_init.add_argument("--provider", choices=["runpod", "vastai"], default=None)
+    p_init.add_argument("--confirm", action="store_true")
+
+    p_prep = sub.add_parser("prep-videos", help="Slice raw .mp4 videos into native-FPS 8n+1 training clips")
+    p_prep.add_argument("source_dir")
+    p_prep.add_argument("--output-dir", default=None)
+    p_prep.add_argument("--character", default=None)
+    p_prep.add_argument("--trigger", default=None)
+    p_prep.add_argument("--split-on-scene-cuts", action="store_true")
+    p_prep.add_argument(
+        "--caption-template",
+        choices=["none", "ltx23_av", "flux_dev", "wan22_low_noise"],
+        default="none",
+    )
+    p_prep.add_argument("--write-aitoolkit-config", action="store_true")
 
     args = parser.parse_args()
     if args.command == "up":
         asyncio.run(_cmd_up(args))
     elif args.command == "down":
         asyncio.run(_cmd_down())
+    elif args.command == "attach":
+        asyncio.run(_cmd_attach())
     elif args.command == "status":
         _cmd_status()
+    elif args.command == "init":
+        asyncio.run(_cmd_init(args))
+    elif args.command == "prep-videos":
+        asyncio.run(_cmd_prep_videos(args))
     elif args.command == "studio":
         settings = FactorySettings()
         uvicorn.run(

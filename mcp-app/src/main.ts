@@ -11,6 +11,7 @@ interface CharacterAsset {
   master_portrait_path?: string;
   has_flux_lora?: boolean;
   has_wan22_lora?: boolean;
+  has_ltx23_lora?: boolean;
   lora_files?: string[];
   dataset_images?: number;
 }
@@ -26,6 +27,8 @@ interface BibleCharacter {
     nairobiwood?: {
       mode?: string;
       lora_name?: string | null;
+      video_engine?: 'wan22' | 'ltx23';
+      ltx_lora?: string | null;
       trigger_word?: string;
       lora_strength?: number;
     };
@@ -96,6 +99,7 @@ interface ShotManifest {
   duration_sec: number;
   fps: number;
   total_frames: number;
+  engine?: 'wan22' | 'ltx23';
   preview_video_path?: string;
   master_video_path?: string;
   keyframes: {
@@ -115,12 +119,14 @@ interface ShotManifest {
 }
 
 interface StudioState {
-  factory?: { active: boolean; gpu_name?: string; hourly_rate_usd?: number };
+  factory?: { active: boolean; provider?: string; gpu_name?: string; hourly_rate_usd?: number };
   studio_url?: string;
   assets?: {
+    data_dir?: string;
     characters?: CharacterAsset[];
     datasets?: Array<{ name: string; image_count: number }>;
     loras?: Record<string, string[]>;
+    lora_architectures?: Record<string, string>;
     projects?: Array<{ project_name: string; shots: string[]; has_bible?: boolean }>;
   };
   active_project?: string;
@@ -192,6 +198,7 @@ function buildCharacterCatalog(assets?: StudioState['assets']): CharacterAsset[]
       name,
       has_flux_lora: files.some((f) => f.toLowerCase().includes('flux')),
       has_wan22_lora: files.some((f) => f.toLowerCase().includes('wan')),
+      has_ltx23_lora: files.some((f) => f.toLowerCase().includes('ltx')),
       lora_files: files,
       dataset_images: 0,
     });
@@ -205,6 +212,7 @@ function buildCharacterCatalog(assets?: StudioState['assets']): CharacterAsset[]
         name: ds.name,
         has_flux_lora: false,
         has_wan22_lora: false,
+        has_ltx23_lora: false,
         lora_files: [],
         dataset_images: ds.image_count,
       });
@@ -215,10 +223,14 @@ function buildCharacterCatalog(assets?: StudioState['assets']): CharacterAsset[]
 
 function formatCharacterLabel(char: CharacterAsset): string {
   const tags: string[] = [];
-  if (char.has_flux_lora && char.has_wan22_lora) {
+  if (char.has_flux_lora && char.has_ltx23_lora) {
+    tags.push('FLUX + LTX-2.3 LoRA');
+  } else if (char.has_flux_lora && char.has_wan22_lora) {
     tags.push('FLUX + Wan 2.2 LoRA');
   } else if (char.has_flux_lora) {
     tags.push('FLUX LoRA');
+  } else if (char.has_ltx23_lora) {
+    tags.push('LTX-2.3 LoRA');
   } else if (char.has_wan22_lora) {
     tags.push('Wan 2.2 LoRA');
   } else if (char.master_portrait_path) {
@@ -351,6 +363,8 @@ async function init(): Promise<void> {
   let branchOptions: BranchOption[] = [];
   let loadedShotKey = '';
   let selectedSceneFilter = '';
+  let lastSyncedBibleProject = '';
+  let pendingUploadedBibleJson: Record<string, unknown> | null = null;
 
   const timelinePainter = new MaskPainter($<HTMLCanvasElement>('timeline-mask-canvas'));
   const dialogPainter = new MaskPainter($<HTMLCanvasElement>('dialog-mask-canvas'));
@@ -380,6 +394,31 @@ async function init(): Promise<void> {
 
   const maskDialog = $<HTMLDialogElement>('mask-dialog');
   $<HTMLButtonElement>('btn-mask-dialog-close').addEventListener('click', () => maskDialog.close('cancel'));
+
+  const bootDialog = $<HTMLDialogElement>('boot-wizard-dialog');
+  $<HTMLButtonElement>('btn-boot-close').addEventListener('click', () => bootDialog.close('cancel'));
+
+  // Progressive-enhancement light-dismiss fallback for browsers lacking <dialog closedby="any"> (e.g. Safari)
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutsideDialog = (e: PointerEvent, dlg: HTMLDialogElement): boolean => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    for (const dlg of [maskDialog, bootDialog]) {
+      let pressedOutside = false;
+      dlg.addEventListener('pointerdown', (e) => {
+        pressedOutside = isOutsideDialog(e, dlg);
+      });
+      dlg.addEventListener('pointerup', (e) => {
+        if (pressedOutside && isOutsideDialog(e, dlg)) {
+          dlg.close('cancel');
+        }
+      });
+    }
+  }
+  bootDialog.addEventListener('close', () => {
+    bootDialog.returnValue = '';
+  });
 
   const bridge: StudioBridge = await createStudioBridge();
 
@@ -550,6 +589,37 @@ async function init(): Promise<void> {
     }
   }
 
+  function inferLoraArch(loraVal: string, archMap?: Record<string, string>): 'ltx23' | 'wan22' | 'flux' | 'unknown' {
+    if (!loraVal) return 'unknown';
+    const clean = loraVal.replace(/^_root\//, '');
+    const mapped =
+      archMap?.[loraVal] ||
+      archMap?.[clean] ||
+      archMap?.[`loras/${clean}`] ||
+      archMap?.[`_root/${clean.split('/').pop() || clean}`];
+    if (mapped === 'ltx23' || mapped === 'wan22' || mapped === 'flux' || mapped === 'unknown') {
+      return mapped;
+    }
+    const lower = loraVal.toLowerCase();
+    if (lower.includes('ltx')) return 'ltx23';
+    if (lower.includes('flux')) return 'flux';
+    if (lower.includes('wan')) return 'wan22';
+    return 'unknown';
+  }
+
+  function formatArchLabel(arch: string): string {
+    if (arch === 'ltx23') return 'LTX-2.3';
+    if (arch === 'wan22') return 'Wan 2.2';
+    if (arch === 'flux') return 'FLUX Keyframe';
+    return 'Custom';
+  }
+
+  function isEngineLoraCompatible(engine: string, arch: string): boolean {
+    if (!arch || arch === 'unknown' || arch === 'none') return true;
+    if (arch === 'flux') return false;
+    return engine === arch;
+  }
+
   async function renderCharacterStrip(state: StudioState): Promise<void> {
     const strip = $<HTMLDivElement>('character-casting-strip');
     const bibleChars = state.bible?.characters ?? [];
@@ -558,20 +628,61 @@ async function init(): Promise<void> {
       return;
     }
 
+    const lorasMap = state.assets?.loras ?? {};
+    const archMap = state.assets?.lora_architectures ?? {};
+    const loraOptionsList: Array<{ value: string; label: string; arch: string }> = [];
+    for (const [folder, files] of Object.entries(lorasMap)) {
+      for (const fname of files || []) {
+        const val = folder === '_root' ? fname : `${folder}/${fname}`;
+        const arch = inferLoraArch(val, archMap);
+        loraOptionsList.push({
+          value: val,
+          label: `${folder === '_root' ? '' : `${folder}/`}${fname}`,
+          arch,
+        });
+      }
+    }
+
     strip.innerHTML = bibleChars
       .map((ch) => {
         const nw = ch.casting?.nairobiwood ?? {};
         const mode = nw.mode || (ch.casting?.master_portrait_path ? 'kontext_portrait' : 'description_only');
-        const modeLabel =
-          mode === 'lora'
-            ? `LoRA (${nw.lora_name || ch.name})`
+        const activeEngine = nw.video_engine || 'ltx23';
+        const activeLora = nw.ltx_lora || '';
+        const activeLoraArch = activeLora ? inferLoraArch(activeLora, archMap) : 'none';
+        const hasMismatch = Boolean(activeLora) && !isEngineLoraCompatible(activeEngine, activeLoraArch);
+        const modeLabel = hasMismatch
+          ? `Incompatible: ${formatArchLabel(activeLoraArch)} LoRA on ${activeEngine}`
+          : mode === 'lora'
+            ? `LoRA (${nw.lora_name || activeLora.split('/').pop() || ch.name})`
             : mode === 'kontext_portrait'
               ? 'Master Portrait Kontext'
               : 'Description Only';
-        const badgeClass = mode === 'lora' || ch.casting?.master_portrait_path ? 'badge-ok' : 'badge-warn';
+        const badgeClass = hasMismatch
+          ? 'badge-warn'
+          : mode === 'lora' || ch.casting?.master_portrait_path
+            ? 'badge-ok'
+            : 'badge-warn';
         const thumbId = `char-thumb-${escapeHtml(ch.id)}`;
+        const loraOptsHtml = [
+          `<option value="">(None / Master Portrait)</option>`,
+          ...loraOptionsList.map((o) => {
+            const selected =
+              activeLora &&
+              (activeLora === o.value ||
+                activeLora.endsWith(`/${o.value}`) ||
+                activeLora.endsWith(`/${o.value.split('/').pop()}`))
+                ? 'selected'
+                : '';
+            const compat = isEngineLoraCompatible(activeEngine, o.arch);
+            const tag = compat ? `[${formatArchLabel(o.arch)}]` : `[${formatArchLabel(o.arch)} — Incompatible]`;
+            const disabledAttr = !compat && !selected ? 'disabled' : '';
+            return `<option value="${escapeHtml(o.value)}" data-arch="${escapeHtml(o.arch)}" ${selected} ${disabledAttr}>${escapeHtml(o.label)} ${escapeHtml(tag)}</option>`;
+          }),
+        ].join('');
+        const portraitPath = ch.casting?.master_portrait_path;
         return `
-          <div class="char-card">
+          <div class="char-card" data-char-id="${escapeHtml(ch.id)}">
             <img id="${thumbId}" class="char-portrait-thumb" alt="${escapeHtml(ch.name)} master portrait" />
             <div class="char-meta">
               <h3>
@@ -581,19 +692,82 @@ async function init(): Promise<void> {
               <p title="${escapeHtml(ch.default_wardrobe || ch.appearance || '')}">
                 <strong>Wardrobe:</strong> ${escapeHtml(ch.default_wardrobe || ch.appearance || 'Unspecified')}
               </p>
+              ${
+                portraitPath
+                  ? `<p style="font-size:11px;opacity:0.8;" title="${escapeHtml(portraitPath)}"><strong>Portrait:</strong> outputs/.../${escapeHtml(ch.id)}/master_portrait.png</p>`
+                  : ''
+              }
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;">
+                <label style="font-size:11px;">Engine
+                  <select class="cast-engine-select" data-char-name="${escapeHtml(ch.name)}">
+                    <option value="ltx23" ${activeEngine === 'ltx23' ? 'selected' : ''}>LTX-2.3 (Audio)</option>
+                    <option value="wan22" ${activeEngine === 'wan22' ? 'selected' : ''}>Wan 2.2 MoE</option>
+                  </select>
+                </label>
+                <label style="font-size:11px;">Video LoRA
+                  <select class="cast-lora-select" data-char-name="${escapeHtml(ch.name)}">
+                    ${loraOptsHtml}
+                  </select>
+                </label>
+              </div>
               <button
                 type="button"
                 class="btn-secondary btn-gen-portrait"
                 data-char-id="${escapeHtml(ch.id)}"
                 data-char-name="${escapeHtml(ch.name)}"
+                data-video-engine="${escapeHtml(activeEngine)}"
               >
-                ${ch.casting?.master_portrait_path ? 'Update Master Portrait' : 'Generate Master Portrait'}
+                ${portraitPath ? 'Update Master Portrait' : 'Generate Master Portrait'}
               </button>
             </div>
           </div>
         `;
       })
       .join('');
+
+    const saveCastForChar = async (cardEl: HTMLElement, cname: string) => {
+      const proj = currentState.active_project || $<HTMLInputElement>('bible-project-name').value.trim();
+      if (!proj) return;
+      const engEl = cardEl.querySelector<HTMLSelectElement>('.cast-engine-select');
+      const loraEl = cardEl.querySelector<HTMLSelectElement>('.cast-lora-select');
+      const eng = (engEl?.value || 'ltx23') as 'wan22' | 'ltx23';
+      const loraVal = loraEl?.value || '';
+      if (loraVal) {
+        const chosenArch = inferLoraArch(loraVal, archMap);
+        if (!isEngineLoraCompatible(eng, chosenArch)) {
+          const msg = `Compatibility check failed: '${loraVal.split('/').pop()}' is a ${formatArchLabel(chosenArch)} LoRA and cannot run on '${eng}'. Select a compatible LoRA or '(None / Master Portrait)'.`;
+          setStatus(msg);
+          return;
+        }
+      }
+      const resp = await fetch('/api/cast_config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_name: proj,
+          character: cname,
+          video_engine: eng,
+          ltx_lora: loraVal ? `loras/${loraVal.replace(/^_root\//, '')}` : '',
+        }),
+      });
+      const respData = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setStatus(`Casting blocked: ${respData.error || resp.statusText}`);
+        const refreshedErr = await bridge.callTool<StudioState>('app_get_studio_state', { project_name: proj });
+        await applyState(refreshedErr, { forceFormSync: true });
+        return;
+      }
+      const refreshed = await bridge.callTool<StudioState>('app_get_studio_state', { project_name: proj });
+      await applyState(refreshed, { forceFormSync: true });
+      setStatus(`Saved compatible casting for '${cname}' (${eng}).`);
+    };
+    strip.querySelectorAll<HTMLSelectElement>('.cast-engine-select, .cast-lora-select').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const card = sel.closest<HTMLElement>('.char-card');
+        const cname = sel.dataset.charName || '';
+        if (card && cname) void saveCastForChar(card, cname);
+      });
+    });
 
     for (const ch of bibleChars) {
       const mp = ch.casting?.master_portrait_path;
@@ -611,19 +785,67 @@ async function init(): Promise<void> {
       btn.addEventListener('click', async () => {
         const cid = btn.dataset.charId;
         const cname = btn.dataset.charName || cid;
+        const currentEng = (btn.dataset.videoEngine || 'ltx23') as 'wan22' | 'ltx23';
         const proj = currentState.active_project || $<HTMLInputElement>('bible-project-name').value.trim();
         if (!cid || !proj) return;
         btn.disabled = true;
         try {
-          setStatus(`Generating Master Character Portrait for '${cname}'...`);
+          setStatus(`Generating Master Character Portrait for '${cname}' (saved under outputs/${proj}/characters/${cid}/master_portrait.png)...`);
           const nextState = await bridge.callTool<StudioState>('generate_character_portrait', {
             project_name: proj,
             char_id: cid,
           });
           await applyState(nextState);
-          setStatus(`Master Character Portrait ready for '${cname}'.`);
+          setStatus(`Master Character Portrait saved in outputs/${proj}/characters/${cid}/master_portrait.png.`);
         } catch (err) {
-          setStatus(`Master Portrait generation failed: ${(err as Error).message}`);
+          const msg = (err as Error).message || '';
+          if (msg.includes('not active') || msg.includes('factory_up')) {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.safetensors,image/*';
+            input.onchange = async () => {
+              const file = input.files?.[0];
+              if (!file) return;
+              const isLora = file.name.toLowerCase().endsWith('.safetensors');
+              const form = new FormData();
+              form.append('file', file);
+              form.append('project_name', proj);
+              form.append('char_id', cid);
+              form.append('target', isLora ? 'ltx_lora' : 'master_portrait');
+              const resp = await fetch('/api/upload_media', { method: 'POST', body: form });
+              const data = await resp.json();
+              if (!resp.ok || !data.path) {
+                setStatus(`Upload failed: ${data.error || resp.statusText}`);
+                return;
+              }
+              const castResp = await fetch('/api/cast_config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  project_name: proj,
+                  character: cname,
+                  video_engine: isLora ? currentEng : currentEng,
+                  ltx_lora: isLora ? data.path : '',
+                  master_portrait_path: isLora ? '' : data.path,
+                }),
+              });
+              const castData = await castResp.json().catch(() => ({}));
+              if (!castResp.ok) {
+                setStatus(`Compatibility check failed: ${castData.error || castResp.statusText}`);
+                return;
+              }
+              const refreshed = await bridge.callTool<StudioState>('app_get_studio_state', { project_name: proj });
+              await applyState(refreshed, { forceFormSync: true });
+              setStatus(
+                isLora
+                  ? `Assigned compatible LoRA ${file.name} to '${cname}'.`
+                  : `Saved Master Portrait to outputs/${proj}/characters/${cid}/master_portrait.png.`,
+              );
+            };
+            input.click();
+          } else {
+            setStatus(`Master Portrait generation failed: ${msg}`);
+          }
         } finally {
           btn.disabled = false;
         }
@@ -836,10 +1058,11 @@ async function init(): Promise<void> {
     currentState = state;
     const badge = $<HTMLSpanElement>('factory-badge');
     if (state.factory?.active) {
-      badge.textContent = `RunPod: ${state.factory.gpu_name ?? 'GPU'} ($${state.factory.hourly_rate_usd?.toFixed(2) ?? '?'}/hr)`;
+      const provLabel = state.factory.provider === 'vastai' ? 'Vast.ai' : 'Runpod';
+      badge.textContent = `${provLabel}: ${state.factory.gpu_name ?? 'GPU'} ($${state.factory.hourly_rate_usd?.toFixed(2) ?? '?'}/hr)`;
       badge.className = 'badge badge-ok';
     } else {
-      badge.textContent = 'RunPod: Idle';
+      badge.textContent = 'Cloud GPU: Idle';
       badge.className = 'badge badge-idle';
     }
 
@@ -874,7 +1097,15 @@ async function init(): Promise<void> {
         .join('');
       if (state.active_project) {
         projSelect.value = state.active_project;
-        $<HTMLInputElement>('bible-project-name').value = state.active_project;
+        const projInput = $<HTMLInputElement>('bible-project-name');
+        const pathInput = $<HTMLInputElement>('bible-source-path');
+        if (opts.forceFormSync || state.active_project !== lastSyncedBibleProject) {
+          lastSyncedBibleProject = state.active_project;
+          projInput.value = state.active_project;
+          const baseDir = (state.assets?.data_dir || '~/ComfyFactory').replace(/\/+$/, '');
+          pathInput.value = `${baseDir}/outputs/${state.active_project}/project.json`;
+          pendingUploadedBibleJson = null;
+        }
       }
 
       const scenes = state.bible?.scenes ?? [];
@@ -919,16 +1150,29 @@ async function init(): Promise<void> {
       $<HTMLInputElement>('kf-lora').value = String(manifest.keyframes.lora_strength);
       $<HTMLOutputElement>('kf-lora-out').value = String(manifest.keyframes.lora_strength);
 
-      // Sync decoupled Video Motion Prompt & Audio Cue in Section 4
-      syncIfIdle(
-        $<HTMLTextAreaElement>('render-motion-prompt'),
-        manifest.video_motion_prompt || manifest.prompt || manifest.keyframes.start_prompt,
-      );
-      syncIfIdle(
-        $<HTMLInputElement>('render-audio-cue'),
-        manifest.audio_cue || manifest.spoken_text || '',
-      );
+      // Sync decoupled Video Motion Prompt, Spoken Dialogue, and Audio Cue in Section 4
+      const rawMotion = manifest.video_motion_prompt || manifest.prompt || manifest.keyframes.start_prompt;
+      const cleanMotion = rawMotion.replace(/\s*Speaking clearly:\s*"[\s\S]*$/i, '').trim();
+      syncIfIdle($<HTMLTextAreaElement>('render-motion-prompt'), cleanMotion || rawMotion);
+      syncIfIdle($<HTMLInputElement>('render-spoken-text'), manifest.spoken_text || '');
+      syncIfIdle($<HTMLInputElement>('render-audio-cue'), manifest.audio_cue || '');
       syncIfIdle($<HTMLInputElement>('render-duration'), String(manifest.duration_sec || 6));
+
+      const activeEngine = manifest.engine || 'ltx23';
+      $<HTMLHeadingElement>('heading-video-gate').textContent =
+        activeEngine === 'ltx23'
+          ? '4. Frame-to-Video Scene Direction & Render Gate (LTX-2.3 Joint Audio-Video)'
+          : '4. Frame-to-Video Scene Direction & Render Gate (Wan 2.2 MoE)';
+      $<HTMLSpanElement>('render-engine-badge').textContent =
+        activeEngine === 'ltx23' ? 'LTX-2.3 (22B + 48 kHz Audio)' : 'Wan 2.2 (14B MoE)';
+      $<HTMLLabelElement>('label-fast-distill').textContent =
+        activeEngine === 'ltx23'
+          ? 'Fast Distill Mode — LTX-2.3 Distilled 1.1 (8 steps, CFG 1.0; uncheck for 25-step Full Dev + max LoRA likeness)'
+          : 'Fast Distill Mode — Wan 2.2 LightX2V (4 steps, CFG 1.0; uncheck for 24-step Full MoE, CFG 3.5)';
+      const drivingField = document.getElementById('field-render-driving');
+      const wavField = document.getElementById('field-render-wav');
+      if (drivingField) drivingField.style.opacity = activeEngine === 'ltx23' ? '0.55' : '1';
+      if (wavField) wavField.style.opacity = activeEngine === 'ltx23' ? '0.55' : '1';
 
       // Populate Continuity Context Banner for the active shot
       const banner = $<HTMLDivElement>('shot-continuity-banner');
@@ -1053,7 +1297,34 @@ async function init(): Promise<void> {
     void applyState(payload as unknown as StudioState);
   });
 
-  // Production Bible Import form
+  // Production Bible Import / Re-sync form + Browse .json picker
+  $<HTMLInputElement>('bible-source-path').addEventListener('input', () => {
+    pendingUploadedBibleJson = null;
+  });
+
+  $<HTMLButtonElement>('btn-browse-bible').addEventListener('click', () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text()) as Record<string, unknown>;
+        pendingUploadedBibleJson = parsed;
+        $<HTMLInputElement>('bible-source-path').value = `[Selected file: ${file.name}]`;
+        const curTarget = $<HTMLInputElement>('bible-project-name').value.trim();
+        setStatus(
+          `Loaded '${file.name}'. Verify Target Project Folder ('${curTarget || 'new-project'}') before clicking 'Import / Re-sync project.json'.`,
+        );
+      } catch (err) {
+        pendingUploadedBibleJson = null;
+        setStatus(`Invalid JSON file '${file.name}': ${(err as Error).message}`);
+      }
+    };
+    input.click();
+  });
+
   $<HTMLFormElement>('form-import-bible').addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = $<HTMLButtonElement>('btn-import-bible');
@@ -1061,15 +1332,41 @@ async function init(): Promise<void> {
     try {
       const projName = $<HTMLInputElement>('bible-project-name').value.trim();
       const srcPath = $<HTMLInputElement>('bible-source-path').value.trim();
-      setStatus(`Importing & staging Storyboard into ~/ComfyFactory/outputs/${projName}...`);
-      const state = await bridge.callTool<StudioState>('import_or_init_story_bible', {
-        project_name: projName,
-        story_or_bible_path: srcPath || undefined,
-      });
+      const expectedActivePathSuffix = `/outputs/${projName}/project.json`;
+      const isOwnProjectSync =
+        !pendingUploadedBibleJson &&
+        (!srcPath || srcPath.endsWith(expectedActivePathSuffix));
+      const existingProj = (currentState.assets?.projects ?? []).some(
+        (p) => p.project_name === projName,
+      );
+
+      if (!isOwnProjectSync && existingProj) {
+        const sourceDesc = pendingUploadedBibleJson ? srcPath : `'${srcPath}'`;
+        const confirmed = window.confirm(
+          `Target project '${projName}' already exists.\n\nImport ${sourceDesc} into '${projName}'? This will overwrite its existing project.json.`,
+        );
+        if (!confirmed) {
+          setStatus(`Import cancelled; '${projName}' left untouched.`);
+          return;
+        }
+      }
+
+      setStatus(
+        isOwnProjectSync
+          ? `Re-syncing storyboard manifests from ~/ComfyFactory/outputs/${projName}/project.json...`
+          : `Importing & staging Storyboard into ~/ComfyFactory/outputs/${projName}...`,
+      );
+      const payload = pendingUploadedBibleJson
+        ? { project_name: projName, raw_story_json: pendingUploadedBibleJson }
+        : { project_name: projName, story_or_bible_path: isOwnProjectSync ? undefined : srcPath || undefined };
+      const state = await bridge.callTool<StudioState>('import_or_init_story_bible', payload);
+      pendingUploadedBibleJson = null;
       await applyState(state, { forceFormSync: true });
-      setStatus(`Staged Storyboard for '${projName}' (${state.storyboard?.length ?? 0} shots across scenes).`);
+      setStatus(
+        `${isOwnProjectSync ? 'Re-synced' : 'Imported'} '${projName}' (${state.storyboard?.length ?? 0} shots across scenes).`,
+      );
     } catch (err) {
-      setStatus(`Bible import failed: ${(err as Error).message}`);
+      setStatus(`Bible import/re-sync failed: ${(err as Error).message}`);
     } finally {
       btn.disabled = false;
     }
@@ -1187,6 +1484,52 @@ async function init(): Promise<void> {
     });
   }
 
+  // Local media upload buttons (Start Frame, End Frame, Timeline)
+  const attachLocalLoader = (anchorId: string, label: string, target: 'start_frame' | 'end_frame' | 'timeline') => {
+    const anchor = document.getElementById(anchorId);
+    if (!anchor || !anchor.parentElement) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = anchor.className;
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*,video/*';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          setStatus(`Uploading ${file.name} to ${target}...`);
+          const form = new FormData();
+          form.append('file', file);
+          form.append('project_name', ($<HTMLInputElement>('kf-project')?.value || 'local_uploads').trim());
+          form.append('target', target);
+          const resp = await fetch('/api/upload_media', { method: 'POST', body: form });
+          const data = await resp.json();
+          if (!resp.ok || !data.path) throw new Error(data.error || 'Upload failed');
+          const mediaUrl = `/api/media?path=${encodeURIComponent(data.path)}`;
+          if (target === 'start_frame') {
+            await applyImage('img-start-kf', 'empty-start-kf', data.path);
+          } else if (target === 'end_frame') {
+            await applyImage('img-end-kf', 'empty-end-kf', data.path);
+          } else {
+            const vid = document.getElementById('timeline-video') as HTMLVideoElement | null;
+            if (vid) { vid.src = mediaUrl; vid.load(); }
+          }
+          setStatus(`Loaded ${file.name} into ${target}.`);
+        } catch (err) {
+          setStatus(`Upload failed: ${(err as Error).message}`);
+        }
+      };
+      input.click();
+    });
+    anchor.parentElement.appendChild(btn);
+  };
+  attachLocalLoader('btn-reroll-start', 'Load Media', 'start_frame');
+  attachLocalLoader('btn-reroll-end', 'Load Media', 'end_frame');
+  attachLocalLoader('btn-step-p10', 'Load Video/Image', 'timeline');
+
   // Rebuild with Editing Suggestion (Kontext-anchored to current frame)
   for (const [btnId, inputId, which] of [
     ['btn-rebuild-start', 'edit-suggestion-start', 'start'],
@@ -1246,20 +1589,45 @@ async function init(): Promise<void> {
     btn.disabled = true;
     try {
       const motionPrompt = $<HTMLTextAreaElement>('render-motion-prompt').value.trim();
+      const spokenText = $<HTMLInputElement>('render-spoken-text').value.trim();
       const audioCue = $<HTMLInputElement>('render-audio-cue').value.trim();
-      const combinedMotion = audioCue ? `${motionPrompt} (${audioCue})` : motionPrompt;
-      setStatus('First Frame approved! Unloading FLUX and rendering Wan 2.2 MoE video with Scene Direction...');
+      const activeEngine = currentState.shot_manifest?.engine || 'ltx23';
+
+      // Pre-processing Engine <-> LoRA compatibility check
+      const archMap = currentState.assets?.lora_architectures ?? {};
+      const shotCharName = currentState.shot_manifest?.character_name || '';
+      const matchedBibleChar = (currentState.bible?.characters ?? []).find(
+        (c) =>
+          c.name.toLowerCase() === shotCharName.toLowerCase() ||
+          c.id.toLowerCase() === shotCharName.toLowerCase() ||
+          (c.casting?.nairobiwood?.lora_name || '').toLowerCase() === shotCharName.toLowerCase(),
+      );
+      const boundLora = matchedBibleChar?.casting?.nairobiwood?.ltx_lora || '';
+      if (boundLora) {
+        const arch = inferLoraArch(boundLora, archMap);
+        if (!isEngineLoraCompatible(activeEngine, arch)) {
+          setStatus(
+            `Pre-render check blocked: '${boundLora.split('/').pop()}' (${formatArchLabel(arch)}) is incompatible with '${activeEngine}'. Fix LoRA/Engine in Section 1 first.`,
+          );
+          return;
+        }
+      }
+
+      setStatus(`First Frame approved! Unloading FLUX and rendering ${activeEngine === 'ltx23' ? 'LTX-2.3 (Joint Audio-Video)' : 'Wan 2.2 MoE'} video with Scene Direction...`);
       const state = await bridge.callTool<StudioState>('approve_and_render_video', {
         project_name: $<HTMLInputElement>('kf-project').value.trim(),
         shot_id: $<HTMLInputElement>('kf-shot').value.trim(),
-        prompt: combinedMotion || undefined,
+        prompt: motionPrompt || undefined,
+        spoken_text: spokenText || undefined,
+        audio_cue: audioCue || undefined,
         duration_sec: Number($<HTMLInputElement>('render-duration').value),
         driving_video_path: $<HTMLInputElement>('render-driving').value.trim() || undefined,
         audio_wav_path: $<HTMLInputElement>('render-wav').value.trim() || undefined,
         use_fast_distill_lora: $<HTMLInputElement>('render-fast-distill').checked,
+        engine: activeEngine,
       });
       await applyState(state, { forceFormSync: true });
-      setStatus('Wan 2.2 shot rendered and ready for scrubbing in Timeline tab.');
+      setStatus(`${activeEngine === 'ltx23' ? 'LTX-2.3' : 'Wan 2.2'} shot rendered and ready for scrubbing in Timeline tab.`);
     } catch (err) {
       setStatus(`Video render failed: ${(err as Error).message}`);
     } finally {
@@ -1274,6 +1642,15 @@ async function init(): Promise<void> {
   $<HTMLButtonElement>('btn-step-m1').addEventListener('click', () => void scrubToFrame(Number(slider.value) - 1));
   $<HTMLButtonElement>('btn-step-p1').addEventListener('click', () => void scrubToFrame(Number(slider.value) + 1));
   $<HTMLButtonElement>('btn-step-p10').addEventListener('click', () => void scrubToFrame(Number(slider.value) + 10));
+
+  $<HTMLSelectElement>('branch-select').addEventListener('change', () => {
+    const idx = Number($<HTMLSelectElement>('branch-select').value);
+    const chosen = branchOptions[idx];
+    if (chosen?.videoPath) {
+      activeVideoPath = chosen.videoPath;
+      void loadTimelineVideo(chosen.videoPath);
+    }
+  });
 
   $<HTMLButtonElement>('btn-toggle-play').addEventListener('click', () => {
     const v = $<HTMLVideoElement>('timeline-video');
@@ -1329,19 +1706,22 @@ async function init(): Promise<void> {
 
   $<HTMLFormElement>('form-continue').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!activeCheckpointDir || !currentState.shot_manifest) {
-      setStatus('Repair a frame first to create a Frame K checkpoint.');
+    if (!currentState.shot_manifest || (!activeCheckpointDir && !activeVideoPath)) {
+      setStatus('Render or select a video first.');
       return;
     }
     const btn = $<HTMLButtonElement>('btn-continue-branch');
     btn.disabled = true;
     try {
       const mode = $<HTMLSelectElement>('cont-mode').value;
+      const frameIdx = Number($<HTMLInputElement>('frame-slider').value);
       const selectedChar =
         $<HTMLSelectElement>('rep-character').value || currentState.shot_manifest.character_name;
-      setStatus(`Rendering forward branch (mode=${mode})...`);
+      setStatus(`Rendering forward branch from Frame ${frameIdx} (mode=${mode})...`);
       const state = await bridge.callTool<StudioState>('continue_from_repaired_frame', {
-        checkpoint_dir: activeCheckpointDir,
+        checkpoint_dir: activeCheckpointDir || undefined,
+        frame_index: frameIdx > 0 ? frameIdx : undefined,
+        source_video_path: currentState.shot_manifest.master_video_path || activeVideoPath || undefined,
         character_name: selectedChar,
         mode,
         continuation_prompt: $<HTMLTextAreaElement>('cont-prompt').value.trim() || undefined,
@@ -1350,9 +1730,127 @@ async function init(): Promise<void> {
         shot_id: currentState.shot_manifest.shot_id,
       });
       await applyState(state);
+      if (branchOptions.length > 0) {
+        const lastIdx = branchOptions.length - 1;
+        $<HTMLSelectElement>('branch-select').value = String(lastIdx);
+        activeVideoPath = branchOptions[lastIdx].videoPath;
+        await loadTimelineVideo(activeVideoPath);
+      }
       setStatus('Branch completed and stitched onto lossless prefix.');
     } catch (err) {
       setStatus(`Continuation failed: ${(err as Error).message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  interface BootWizardResponse {
+    last_action?: {
+      status?: string;
+      missing_fields?: string[];
+      blocking_errors?: string[];
+      preflight_checks?: Array<{ id: string; name: string; passed: boolean; detail: string }>;
+      resolved_config?: {
+        session?: { topology?: string; objective?: string };
+        stage2_video_engine?: { quantized_frames?: number; engine?: string };
+      };
+    };
+  }
+
+  const renderBootPreflight = (res: BootWizardResponse['last_action'] | undefined): boolean => {
+    const box = $<HTMLDivElement>('boot-preflight-status');
+    const launchBtn = $<HTMLButtonElement>('btn-boot-launch');
+    if (!res) {
+      launchBtn.disabled = true;
+      return false;
+    }
+    const checks = res.preflight_checks ?? [];
+    const lines: string[] = [];
+    const frames = res.resolved_config?.stage2_video_engine?.quantized_frames;
+    const eng = res.resolved_config?.stage2_video_engine?.engine;
+    if (frames && eng) {
+      lines.push(`<div><strong>Target:</strong> ${escapeHtml(eng)} | <strong>Quantized Frames:</strong> ${frames}</div>`);
+    }
+    for (const c of checks) {
+      const badgeCls = c.passed ? 'badge badge-ok' : 'badge badge-err';
+      const badgeLabel = c.passed ? 'PASS' : 'BLOCKED';
+      lines.push(
+        `<div class="boot-check-row"><span class="${badgeCls}">${badgeLabel}</span><strong>${escapeHtml(c.name)}:</strong> ${escapeHtml(c.detail)}</div>`,
+      );
+    }
+    if (res.missing_fields && res.missing_fields.length > 0) {
+      lines.push(`<div class="boot-check-row"><span class="badge badge-warn">INPUT</span>Missing: ${escapeHtml(res.missing_fields.join(', '))}</div>`);
+    }
+    box.innerHTML = lines.join('') || escapeHtml(`Status: ${res.status ?? 'unknown'}`);
+    const ready = res.status === 'preflight_ready';
+    launchBtn.disabled = !ready;
+    return ready;
+  };
+
+  const buildBootPayload = (confirm: boolean): Record<string, unknown> => {
+    const shorthand = $<HTMLInputElement>('boot-shorthand').value.trim();
+    const payload: Record<string, unknown> = { confirm };
+    if (shorthand) {
+      payload.shorthand = shorthand;
+    } else {
+      payload.topology = $<HTMLSelectElement>('boot-topology').value;
+      payload.mode = $<HTMLSelectElement>('boot-mode').value;
+      payload.objective = $<HTMLSelectElement>('boot-objective').value;
+      const proj = $<HTMLInputElement>('boot-project').value.trim();
+      const charId = $<HTMLInputElement>('boot-character').value.trim();
+      const dur = Number($<HTMLInputElement>('boot-duration').value);
+      if (proj) payload.project_name = proj;
+      if (charId) payload.character_id = charId;
+      if (Number.isFinite(dur) && dur > 0) payload.duration_sec = dur;
+    }
+    return payload;
+  };
+
+  $<HTMLButtonElement>('btn-boot-wizard').addEventListener('click', () => {
+    const activeProj = $<HTMLSelectElement>('project-select').value || $<HTMLInputElement>('kf-project').value.trim();
+    const activeChar = $<HTMLSelectElement>('kf-character').value || '';
+    if (activeProj && !$<HTMLInputElement>('boot-project').value) {
+      $<HTMLInputElement>('boot-project').value = activeProj;
+    }
+    if (activeChar && !$<HTMLInputElement>('boot-character').value) {
+      $<HTMLInputElement>('boot-character').value = activeChar;
+    }
+    $<HTMLButtonElement>('btn-boot-launch').disabled = true;
+    bootDialog.showModal();
+  });
+
+  $<HTMLButtonElement>('btn-boot-validate').addEventListener('click', async () => {
+    const btn = $<HTMLButtonElement>('btn-boot-validate');
+    btn.disabled = true;
+    try {
+      const state = await bridge.callTool<StudioState & BootWizardResponse>('factory_init', buildBootPayload(false));
+      const ready = renderBootPreflight(state.last_action);
+      setStatus(ready ? 'Pre-flight checks passed. Ready to launch session.' : 'Pre-flight check blocked or needs input.');
+    } catch (err) {
+      $<HTMLDivElement>('boot-preflight-status').textContent = `Pre-flight error: ${(err as Error).message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $<HTMLFormElement>('form-boot-wizard').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $<HTMLButtonElement>('btn-boot-launch');
+    btn.disabled = true;
+    try {
+      setStatus('Launching Nairobiwood session via factory_init...');
+      const state = await bridge.callTool<StudioState & BootWizardResponse>('factory_init', buildBootPayload(true));
+      renderBootPreflight(state.last_action);
+      await applyState(state, { forceFormSync: true });
+      const st = state.last_action?.status ?? 'launched';
+      if (st === 'launched' || st === 'launched_offline') {
+        bootDialog.close('launched');
+        setStatus(`Session active (${st}).`);
+      } else {
+        setStatus(`Session launch did not complete (${st}).`);
+      }
+    } catch (err) {
+      setStatus(`Session launch failed: ${(err as Error).message}`);
     } finally {
       btn.disabled = false;
     }

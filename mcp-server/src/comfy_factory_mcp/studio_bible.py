@@ -697,6 +697,7 @@ def stage_bible_into_comfy_project(
                 if files:
                     available_loras[d.name.lower()] = files
 
+    ltx_casting_map = bible.get("ltx_casting") or {}
     char_specs_by_id: dict[str, CharacterSpec] = {}
     for ch in bible.get("assets", {}).get("characters", []):
         cid = ch["id"]
@@ -705,6 +706,14 @@ def stage_bible_into_comfy_project(
         cdir.mkdir(parents=True, exist_ok=True)
         casting = ch.setdefault("casting", {})
         nw = casting.setdefault("nairobiwood", {})
+
+        # Merge project-level ltx_casting[name|id] into casting.nairobiwood if unset
+        top_cast = ltx_casting_map.get(cname) or ltx_casting_map.get(cid) or {}
+        if isinstance(top_cast, dict):
+            if top_cast.get("video_engine") and not nw.get("video_engine"):
+                nw["video_engine"] = top_cast["video_engine"]
+            if top_cast.get("ltx_lora") and not nw.get("ltx_lora"):
+                nw["ltx_lora"] = top_cast["ltx_lora"]
 
         # Copy or link a master portrait if one exists in user_reference_photos and master_portrait_path isn't set yet
         master_local = cdir / "master_portrait.png"
@@ -731,6 +740,7 @@ def stage_bible_into_comfy_project(
                     lora_candidate = key_try
                     break
 
+        char_lora_files = available_loras.get((lora_candidate or "").lower(), [])
         has_lora = bool(lora_candidate and lora_candidate.lower() in available_loras)
         if has_lora:
             mode = "lora"
@@ -741,10 +751,24 @@ def stage_bible_into_comfy_project(
             mode = nw.get("mode") or "kontext_portrait"
         nw["mode"] = mode
 
+        ltx_lora_path = (str(nw.get("ltx_lora")).strip() if nw.get("ltx_lora") else None) or None
+        raw_engine = nw.get("video_engine")
+        has_ltx_file = bool(ltx_lora_path or any("ltx" in f.lower() for f in char_lora_files))
+        has_wan_only = any("wan" in f.lower() for f in char_lora_files) and not has_ltx_file
+        if raw_engine in ("wan22", "ltx23"):
+            video_engine = raw_engine
+        elif has_wan_only:
+            video_engine = "wan22"
+        else:
+            video_engine = "ltx23"
+        nw["video_engine"] = video_engine
+
         char_specs_by_id[cid] = CharacterSpec(
             char_id=cid,
             name=cname,
             mode=mode,
+            video_engine=video_engine,
+            ltx_lora_path=ltx_lora_path,
             trigger_word=nw.get("trigger_word") or "",
             lora_strength=float(nw.get("lora_strength") or 0.85),
             appearance=ch.get("appearance") or "",
@@ -796,6 +820,7 @@ def stage_bible_into_comfy_project(
                 for pid in inh_pids
             ]
 
+            beats_list = scene.get("beats", [])
             beat_texts: list[str] = []
             spoken_lines: list[str] = []
             for bid in shot.get("beat_ids") or []:
@@ -804,11 +829,19 @@ def stage_bible_into_comfy_project(
                     if b.get("blocking_action"):
                         beat_texts.append(b["blocking_action"])
                     if b.get("spoken_text"):
-                        spoken_lines.append(b["spoken_text"])
+                        spoken_lines.append(str(b["spoken_text"]).strip())
 
             sf = shot.get("start_frame") or {}
             ef = shot.get("end_frame") or {}
             vid = shot.get("video") or {}
+
+            for extra_sp in (shot.get("spoken_text"), shot.get("dialogue"), vid.get("spoken_text"), vid.get("dialogue")):
+                if extra_sp and str(extra_sp).strip() and str(extra_sp).strip() not in spoken_lines:
+                    spoken_lines.append(str(extra_sp).strip())
+            if not spoken_lines and not shot.get("beat_ids") and 1 <= s_order <= len(beats_list):
+                fb_beat = beats_list[s_order - 1]
+                if isinstance(fb_beat, dict) and fb_beat.get("spoken_text"):
+                    spoken_lines.append(str(fb_beat["spoken_text"]).strip())
 
             start_prompt_raw = sf.get("prompt") or ""
             # Ensure inherited wardrobe & persistent props are present in the prepared start_prompt
@@ -826,7 +859,7 @@ def stage_bible_into_comfy_project(
 
             end_prompt = ef.get("prompt") or None
             motion_prompt = vid.get("motion_prompt") or shot.get("camera_motion", {}).get("description") or ""
-            audio_cue = vid.get("audio_cue") or ""
+            audio_cue = str(vid.get("audio_cue") or shot.get("audio_cue") or "").strip()
 
             # Copy existing local keyframe if importing a StudioMode run that already has local images
             start_local = kf_dir / "start_frame.png"
@@ -886,6 +919,7 @@ def stage_bible_into_comfy_project(
                 duration_sec=float(shot.get("duration_sec") or 5.0),
                 fps=float(bible.get("project", {}).get("technical_specs", {}).get("fps") or 24.0),
                 total_frames=existing.total_frames if existing else 0,
+                engine=primary_spec.video_engine if primary_spec else (existing.engine if existing else "ltx23"),
                 keyframes=kf_state,
                 master_video_path=existing.master_video_path if existing else None,
                 preview_video_path=existing.preview_video_path if existing else None,

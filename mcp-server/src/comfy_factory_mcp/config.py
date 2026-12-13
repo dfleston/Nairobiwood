@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -23,14 +24,26 @@ class FactorySettings(BaseSettings):
 
     nairobiwood_root: Path = Field(default=DEFAULT_REPO_ROOT)
     factory_data_dir: Path = Field(default_factory=lambda: Path("~/ComfyFactory").expanduser())
+    cloud_provider: Literal["runpod", "vastai"] = Field(default="runpod")
     runpod_api_key: str = Field(default="")
     runpod_network_volume_id: str = Field(default="")
     runpod_datacenter_id: str = Field(default="")
+    runpod_registry_auth_id: str = Field(default="cmwxbl94d00nndc57dnkgk025")
+    vast_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("vast_api_key", "VAST_API_KEY", "VAT_AI_API"),
+    )
+    ghcr_username: str = Field(default="dfleston")
+    ghcr_token: str = Field(
+        default="",
+        validation_alias=AliasChoices("ghcr_token", "GHCR_TOKEN", "GPToken", "GITHUB_TOKEN"),
+    )
     hf_token: str = Field(default="")
     ssh_key_path: Path = Field(
         default_factory=lambda: Path("~/.ssh/id_ed25519_factory").expanduser()
     )
     container_image: str = Field(default="runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04")
+    ltx23_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-ltx23:latest")
     comfy_local_port: int = Field(default=8188)
     studio_http_port: int = Field(default=8190)
     director_app_html: Path | None = Field(default=None)
@@ -42,6 +55,20 @@ class FactorySettings(BaseSettings):
     def resolved_ssh_key(self) -> Path:
         """Return the expanded private SSH key path."""
         return Path(os.path.expanduser(str(self.ssh_key_path))).resolve()
+
+    def resolved_vast_api_key(self) -> str:
+        """Return the configured Vast.ai API key, falling back to ~/.config/vastai/vast_api_key or ~/.vast_api_key."""
+        if self.vast_api_key.strip():
+            return self.vast_api_key.strip()
+        for candidate in (
+            Path("~/.config/vastai/vast_api_key").expanduser(),
+            Path("~/.vast_api_key").expanduser(),
+        ):
+            if candidate.exists():
+                val = candidate.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        return ""
 
     def resolved_workflows_dir(self) -> Path:
         """Return the workflows directory inside Nairobiwood."""
@@ -56,6 +83,16 @@ class FactorySettings(BaseSettings):
     @property
     def active_factory_path(self) -> Path:
         return self.resolved_data_dir() / ".active_factory.json"
+
+    @property
+    def session_defaults_path(self) -> Path:
+        """Return the path to Nairobiwood's session_defaults.json."""
+        return (self.nairobiwood_root.resolve() / "session_defaults.json").resolve()
+
+    @property
+    def active_session_path(self) -> Path:
+        """Return the path to the persisted active session state (.active_session.json)."""
+        return self.resolved_data_dir() / ".active_session.json"
 
     @property
     def datasets_dir(self) -> Path:
@@ -120,6 +157,71 @@ def resolve_safe_path(
     if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
         raise ValueError(
             f"Path '{path}' resolves to '{resolved}', which is outside allowed directories."
+        )
+    if must_exist and not resolved.exists():
+        raise FileNotFoundError(f"Required path does not exist: {resolved}")
+    return resolved
+
+
+_BLOCKED_SYSTEM_ROOTS = (
+    Path("/etc"),
+    Path("/private/etc"),
+    Path("/var/root"),
+    Path("/root"),
+    Path("/System"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+)
+
+
+def resolve_safe_user_media_dir(
+    path: str | Path,
+    settings: FactorySettings,
+    *,
+    must_exist: bool = False,
+) -> Path:
+    """Resolve a user-supplied local media folder under allowed workspace/home/temp roots."""
+    candidate_raw = os.path.expanduser(str(path))
+    candidate = Path(candidate_raw)
+    if not candidate.is_absolute():
+        candidate = settings.resolved_data_dir() / candidate
+    resolved = candidate.resolve()
+
+    for blocked in _BLOCKED_SYSTEM_ROOTS:
+        b_res = blocked.resolve() if blocked.exists() else blocked
+        if resolved == b_res or resolved.is_relative_to(b_res):
+            raise ValueError(f"Path '{path}' resolves to blocked system directory '{resolved}'.")
+
+    standard_roots = [
+        settings.resolved_data_dir(),
+        settings.resolved_workflows_dir(),
+        settings.nairobiwood_root.resolve(),
+        (settings.nairobiwood_root.resolve().parent / "StudioMode").resolve(),
+    ]
+    in_standard = any(resolved == root or resolved.is_relative_to(root) for root in standard_roots)
+
+    temp_roots = [
+        Path(tempfile.gettempdir()).resolve(),
+        Path("/tmp").resolve(),
+        Path("/private/tmp").resolve(),
+        Path("/private/var/folders").resolve(),
+    ]
+    in_temp = any(resolved == root or resolved.is_relative_to(root) for root in temp_roots)
+
+    home_root = Path.home().resolve()
+    in_home = False
+    if resolved == home_root or resolved.is_relative_to(home_root):
+        rel_parts = resolved.relative_to(home_root).parts
+        if any(part.startswith(".") for part in rel_parts):
+            raise ValueError(
+                f"Path '{path}' resolves to hidden dotfile path '{resolved}' under $HOME, which is blocked."
+            )
+        in_home = True
+
+    if not (in_standard or in_temp or in_home):
+        raise ValueError(
+            f"Path '{path}' resolves to '{resolved}', which is outside allowed user media directories."
         )
     if must_exist and not resolved.exists():
         raise FileNotFoundError(f"Required path does not exist: {resolved}")

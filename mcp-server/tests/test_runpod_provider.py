@@ -14,6 +14,7 @@ from comfy_factory_mcp.cloud_providers import (
     RUNPOD_GRAPHQL_URL,
     CloudProviderError,
     RunPodProvider,
+    clear_active_factory_state,
     load_active_factory_state,
     save_active_factory_state,
 )
@@ -156,7 +157,7 @@ def test_default_container_image_is_official_runpod_pytorch() -> None:
     assert settings.container_image == "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
 
 
-async def test_factory_up_bootstraps_before_tunnel_and_persists_provisional_pod(
+async def test_factory_up_opens_tunnel_before_bootstrap_and_persists_provisional_pod(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from comfy_factory_mcp.service import FactoryService
@@ -194,6 +195,9 @@ async def test_factory_up_bootstraps_before_tunnel_and_persists_provisional_pod(
             call_order.append("wait_for_ssh_endpoint")
             return ("203.0.113.55", 22022)
 
+        async def terminate_pod(self, pod_id: str) -> None:
+            call_order.append(f"terminate:{pod_id}")
+
     class FakeTunnel:
         def __init__(self, host: str, port: int, key: Path, local_port: int = 8188) -> None:
             pass
@@ -210,6 +214,14 @@ async def test_factory_up_bootstraps_before_tunnel_and_persists_provisional_pod(
             call_order.append("wait_for_comfyui")
             return {"system": "ok"}
 
+        @staticmethod
+        def is_pid_alive(pid: int | None) -> bool:
+            return False
+
+        @staticmethod
+        def stop_tunnel(pid: int | None) -> None:
+            call_order.append(f"stop_tunnel:{pid}")
+
     monkeypatch.setattr("comfy_factory_mcp.service.RunPodProvider", FakeProvider)
     monkeypatch.setattr("comfy_factory_mcp.service.SSHTunnelManager", FakeTunnel)
 
@@ -218,21 +230,38 @@ async def test_factory_up_bootstraps_before_tunnel_and_persists_provisional_pod(
         "find_best_gpu",
         "provision_pod",
         "wait_for_ssh_endpoint",
-        "bootstrap:True",
         "start_tunnel",
+        "bootstrap:True",
         "wait_for_comfyui",
     ]
     assert result["pod_id"] == "pod_orphan_safe"
     assert result["tunnel_pid"] == 4242
     assert result["bootstrap_models_started"] is True
 
-    # Verify provisional pod_id survives if bootstrap raises mid-flight
+    # Calling factory_up again while active state exists must fail fast instead of leaking duplicates
+    with pytest.raises(CloudProviderError, match="already tracks"):
+        await svc.factory_up()
+
+    # Clear active state and verify failed bootstrap terminates the pod and cleans up state
+    clear_active_factory_state(settings)
+
     class FailingTunnel(FakeTunnel):
         async def bootstrap_remote_host(self, infra_dir: Path, *, bootstrap_models: bool = False) -> str:
             raise RuntimeError("SSH bootstrap interrupted")
 
     monkeypatch.setattr("comfy_factory_mcp.service.SSHTunnelManager", FailingTunnel)
     with pytest.raises(RuntimeError, match="SSH bootstrap interrupted"):
+        await svc.factory_up()
+    assert call_order[-1] == "terminate:pod_orphan_safe"
+    assert load_active_factory_state(settings) is None
+
+    # Verify provisional pod_id survives on disk if BOTH bootstrap and emergency terminate fail
+    class TerminateFailProvider(FakeProvider):
+        async def terminate_pod(self, pod_id: str) -> None:
+            raise CloudProviderError("terminate API unreachable")
+
+    monkeypatch.setattr("comfy_factory_mcp.service.RunPodProvider", TerminateFailProvider)
+    with pytest.raises(CloudProviderError, match="teardown failed"):
         await svc.factory_up()
     persisted = load_active_factory_state(settings)
     assert persisted is not None and persisted.pod_id == "pod_orphan_safe"

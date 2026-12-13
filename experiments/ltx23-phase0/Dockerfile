@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04
+FROM nvidia/cuda:12.6.3-cudnn-devel-ubuntu24.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -19,8 +19,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     jq \
     rsync \
     openssh-server \
+    xz-utils \
+    unzip \
+    sqlite3 \
     libgl1 \
-    libglib2.0-0 \
+    libglib2.0-0t64 \
     libsndfile1 \
     libgomp1 \
     ca-certificates \
@@ -100,11 +103,87 @@ RUN python3 /opt/patch_torch_schema.py --verify-nodes
 
 COPY ltx23_models_manifest.json /opt/ltx23_models_manifest.json
 COPY bootstrap_ltx23.sh /opt/bootstrap_ltx23.sh
+COPY start_ltx23_services.sh /opt/start_ltx23_services.sh
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /opt/bootstrap_ltx23.sh /entrypoint.sh && \
+RUN chmod +x /opt/bootstrap_ltx23.sh /opt/start_ltx23_services.sh /entrypoint.sh && \
     ln -sf /opt/bootstrap_ltx23.sh /opt/bootstrap_wan22.sh
 
+# 9. Isolated ostris/ai-toolkit + Web UI (:8675 loopback) in /opt/ai-toolkit
+RUN git clone --depth 1 https://github.com/ostris/ai-toolkit.git /opt/ai-toolkit && \
+    env -u VIRTUAL_ENV python3 - <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/opt/ai-toolkit")
+from manager import env, spec as spec_mod
+
+detection = {
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cuda",
+    "nvidia": {"cuda_version": "12.6", "gpus": []},
+}
+spec = spec_mod.build_spec(detection)
+env.sync(spec, detection)
+
+fs_path = Path("/opt/ai-toolkit/ui/cron/fileServer.ts")
+fs_txt = fs_path.read_text(encoding="utf-8")
+old_listen = "server.listen(publicPort);"
+new_listen = "server.listen(publicPort, process.env.AI_TOOLKIT_HOST || '127.0.0.1');"
+assert old_listen in fs_txt, f"Expected {old_listen!r} in {fs_path}"
+fs_path.write_text(fs_txt.replace(old_listen, new_listen, 1), encoding="utf-8")
+
+run_path = Path("/opt/ai-toolkit/run.py")
+run_txt = run_path.read_text(encoding="utf-8")
+marker = "# Nairobiwood: pre-flight VRAM flush + lockfile"
+hook_def = f"""{marker}
+def _nw_prepare_gpu_for_training():
+    import atexit
+    import json
+    import urllib.request
+    pid_file = "/tmp/nw_aitoolkit_running.pid"
+    try:
+        with open(pid_file, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+        def _cleanup():
+            try:
+                if os.path.exists(pid_file):
+                    os.remove(pid_file)
+            except Exception:
+                pass
+        atexit.register(_cleanup)
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8188/free",
+            data=json.dumps({{"unload_models": True, "free_memory": True}}).encode("utf-8"),
+            headers={{"Content-Type": "application/json"}},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=5).close()
+    except Exception:
+        pass
+"""
+if marker not in run_txt:
+    target_main = "def main():\n"
+    assert target_main in run_txt, "Expected def main(): in /opt/ai-toolkit/run.py"
+    run_txt = run_txt.replace(
+        target_main,
+        hook_def + "\n\ndef main():\n    _nw_prepare_gpu_for_training()\n",
+        1,
+    )
+    run_path.write_text(run_txt, encoding="utf-8")
+PY && \
+    cd /opt/ai-toolkit/ui && \
+    PATH="/opt/ai-toolkit/.node/bin:/opt/ai-toolkit/.ffmpeg/bin:/opt/ai-toolkit/.venv/bin:${PATH}" npm run update_db && \
+    PATH="/opt/ai-toolkit/.node/bin:/opt/ai-toolkit/.ffmpeg/bin:/opt/ai-toolkit/.venv/bin:${PATH}" npm run build && \
+    /opt/ai-toolkit/.venv/bin/python -c "import sys; sys.path.insert(0, '/opt/ai-toolkit'); import torch, torchvision, torchaudio, transformers, diffusers, torchcodec, safetensors; from extensions_built_in.diffusion_models.ltx2 import LTX23Model; assert LTX23Model.arch == 'ltx2.3'; print('AI Toolkit verified:', torch.__version__, transformers.__version__)" && \
+    grep -q "AI_TOOLKIT_HOST" /opt/ai-toolkit/ui/dist/cron/fileServer.js && \
+    test -f /opt/ai-toolkit/ui/.next/BUILD_ID && \
+    rm -rf /root/.cache /root/.npm /tmp/*
+
 WORKDIR /opt/ComfyUI
-EXPOSE 22 8188
+EXPOSE 22
 
 ENTRYPOINT ["/entrypoint.sh"]

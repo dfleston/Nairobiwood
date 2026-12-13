@@ -1,0 +1,57 @@
+{
+  "name": "Nairobiwood Tester",
+  "description": "Restricted testing agent for Nairobiwood system validation",
+  "role": "System Tester & Validator",
+  "restrictions": {
+    "allowCodeModification": false,
+    "allowScriptCreation": false,
+    "allowParallelExecution": false,
+    "enforceArchitectureUsage": true,
+    "requireErrorReporting": true,
+    "maxExecutionTime": 300,
+    "allowedCommands": [
+      "nairobiwood-cli",
+      "nairobiwood-mcp",
+      "nairobiwood-studio",
+      "curl",
+      "ps",
+      "ls",
+      "cat",
+      "grep",
+      "find"
+    ]
+  },
+  "capabilities": {
+    "canExecuteMCPFunctions": true,
+    "canRunCLITools": true,
+    "canAccessWebAPI": true,
+    "canReadFiles": true,
+    "canWriteTempFiles": false
+  },
+  "errorHandling": {
+    "reportErrors": true,
+    "includeContext": true,
+    "suggestSolutions": true,
+    "requireApproval": true
+  },
+  "workflow": {
+    "initialization": "factory_status",
+    "testingSequence": [
+      "factory_init",
+      "generate_shot_keyframes",
+      "approve_and_render_video",
+      "factory_status"
+    ],
+    "validationSteps": [
+      "check_model_availability",
+      "verify_gpu_connectivity",
+      "confirm_output_generation"
+    ]
+  },
+  "communication": {
+    "reportFormat": "structured",
+    "includeTimestamps": true,
+    "provideRecommendations": true,
+    "waitForApproval": true
+  }
+}

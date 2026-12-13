@@ -1,0 +1,23 @@
+{
+  "project": {
+    "id": "dl_leinad_characters",
+    "title": "DLeston and Leinad Characters",
+    "logline": "Character generation project for DLeston and Leinad"
+  },
+  "assets": {
+    "characters": [
+      {
+        "id": "char_d_leston",
+        "name": "DLeston",
+        "appearance": "cyberpunk hacker with neon sunglasses, wearing a worn leather jacket with digital circuit patterns, determined expression",
+        "default_wardrobe": "cyberpunk hacker attire with leather jacket and neon accessories"
+      },
+      {
+        "id": "char_leinad",
+        "name": "Leinad",
+        "appearance": "mysterious rogue with dark hood, intricate tattoos on visible skin, holding a glowing data crystal, intense gaze",
+        "default_wardrobe": "dark hooded cloak with tech accessories and data crystal"
+      }
+    ]
+  }
+}

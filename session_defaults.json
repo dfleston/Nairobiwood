@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "studio_name": "Nairobiwood",
+  "topologies": {
+    "mixed_hybrid": {
+      "label": "Mixed Hybrid (Mac Vault + 48GB Cloud GPU)",
+      "local_vault_root": "~/ComfyFactory",
+      "director_studio_url": "http://127.0.0.1:8190",
+      "comfyui_url": "http://127.0.0.1:8188",
+      "remote_scratch": "/dev/shm/factory_scratch",
+      "remote_model_cache": "/workspace",
+      "pull_and_purge": true,
+      "min_vram_gb": 48,
+      "recommended_gpus": [
+        "NVIDIA L40S",
+        "NVIDIA RTX 6000 Ada"
+      ]
+    },
+    "pure_cloud": {
+      "label": "Pure Cloud (Remote Persistent Workspace)",
+      "local_vault_root": "/workspace/ComfyFactory",
+      "director_studio_url": "http://127.0.0.1:8190",
+      "comfyui_url": "http://127.0.0.1:8188",
+      "remote_scratch": "/workspace/scratch",
+      "remote_model_cache": "/workspace",
+      "pull_and_purge": false,
+      "min_vram_gb": 48,
+      "recommended_gpus": [
+        "NVIDIA L40S",
+        "NVIDIA RTX 6000 Ada"
+      ]
+    },
+    "offline_prep": {
+      "label": "Offline / Zero-GPU Prep",
+      "local_vault_root": "~/ComfyFactory",
+      "director_studio_url": "http://127.0.0.1:8190",
+      "comfyui_url": null,
+      "remote_scratch": null,
+      "remote_model_cache": null,
+      "pull_and_purge": false,
+      "min_vram_gb": 0,
+      "recommended_gpus": []
+    }
+  },
+  "objectives": {
+    "A1": {
+      "mode": "inference",
+      "name": "Hero Dialogue & Joint Audio-Video (Default)",
+      "video_engine": "ltx23",
+      "pipeline": "ltx23_video_from_keyframes",
+      "keyframe_pipeline": "wan22_keyframes",
+      "required_lora_stages": [
+        "flux",
+        "ltx23"
+      ],
+      "use_fast_distill_lora": false,
+      "steps": 25,
+      "cfg": 3.0,
+      "enable_flf2v_guides": false
+    },
+    "A2_LTX": {
+      "mode": "inference",
+      "name": "Precision Blocking / Start+End Frame Lock (LTX-2.3 FLF2V)",
+      "video_engine": "ltx23",
+      "pipeline": "ltx23_video_from_keyframes",
+      "keyframe_pipeline": "wan22_keyframes",
+      "required_lora_stages": [
+        "flux",
+        "ltx23"
+      ],
+      "use_fast_distill_lora": false,
+      "steps": 25,
+      "cfg": 3.0,
+      "enable_flf2v_guides": true,
+      "flf2v_start_strength": 1.0,
+      "flf2v_end_strength": 0.8,
+      "optional_ic_lora": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
+    },
+    "A2_WAN": {
+      "mode": "inference",
+      "name": "Precision Blocking / Dual Keyframe & DWPose (Wan 2.2 MoE)",
+      "video_engine": "wan22",
+      "pipeline": "wan22_video_from_keyframes",
+      "keyframe_pipeline": "wan22_keyframes",
+      "required_lora_stages": [
+        "flux",
+        "wan22_low_noise"
+      ],
+      "wan22_lora_pass_restriction": "low_noise_only_steps_12_to_24",
+      "use_fast_distill_lora": false,
+      "steps": 24,
+      "cfg": 3.5,
+      "enable_flf2v_guides": true
+    },
+    "A3": {
+      "mode": "inference",
+      "name": "Fast Animatic / Camera Blocking (LTX-2.3 8-Step Distill)",
+      "video_engine": "ltx23",
+      "pipeline": "ltx23_video_from_keyframes",
+      "keyframe_pipeline": "wan22_keyframes",
+      "required_lora_stages": [
+        "flux"
+      ],
+      "use_fast_distill_lora": true,
+      "steps": 8,
+      "cfg": 1.0,
+      "enable_flf2v_guides": false
+    },
+    "A4": {
+      "mode": "inference",
+      "name": "Zero-LoRA Secondary Cast / Character Turnaround Board",
+      "video_engine": "ltx23",
+      "pipeline": "ltx23_character_board_pipeline",
+      "keyframe_pipeline": "wan22_keyframes",
+      "required_lora_stages": [],
+      "solo_board_lora": "Best_FaceID_CharacterSheet_v1.0_LoRA.safetensors",
+      "use_fast_distill_lora": false,
+      "steps": 25,
+      "cfg": 3.0,
+      "enable_flf2v_guides": false
+    },
+    "A5": {
+      "mode": "inference",
+      "name": "Pause-and-Pivot Frame Repair, Lip-Sync & Post-Export",
+      "video_engine": "ltx23",
+      "pipelines": [
+        "wan22_frame_repair",
+        "wan22_frame_continue",
+        "wan22_post_export"
+      ],
+      "required_lora_stages": [
+        "flux"
+      ],
+      "post_export_fps": 48,
+      "rife_model": "RIFE 4.26",
+      "foley_model": "MMAudio Large 44.1kHz v2"
+    },
+    "B1": {
+      "mode": "training",
+      "name": "Stage 1: Spatial Identity LoRA (FLUX.1-dev, Rank 16)",
+      "base_model": "FLUX.1-dev",
+      "trainer": "ai-toolkit",
+      "rank": 16,
+      "resolution_range": [
+        512,
+        1024
+      ],
+      "layer_offloading": true
+    },
+    "B2": {
+      "mode": "training",
+      "name": "Stage 3: Joint Audio-Video LoRA (LTX-2.3 22B)",
+      "base_model": "LTX-2.3-22B",
+      "trainer": "ai-toolkit",
+      "do_audio": true,
+      "crop_resolution": [
+        768,
+        1024
+      ],
+      "layer_offloading": true
+    },
+    "B3": {
+      "mode": "training",
+      "name": "Stage 2: Temporal Detail LoRA (Wan 2.2 Low-Noise Expert Only, Rank 32)",
+      "base_model": "Wan-2.2-14B-I2V-LowNoise",
+      "trainer": "ai-toolkit",
+      "rank": 32,
+      "expert_target": "low_noise_only",
+      "layer_offloading": true
+    }
+  },
+  "guardrails": {
+    "resolution": "1280x720",
+    "fps": 24,
+    "default_duration_sec": 5.0,
+    "flux_lora_strength": 0.85,
+    "kontext_repair_strength": 0.85,
+    "fill_repair_lora_max_cap": 0.45,
+    "ltx_vae_decode_dtype": "float32",
+    "auto_free_vram_between_stages": true,
+    "idle_shutdown_minutes": 30,
+    "dataset_min_samples": 15,
+    "dataset_max_samples": 30
+  }
+}

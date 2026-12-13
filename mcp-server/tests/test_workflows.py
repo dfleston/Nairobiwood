@@ -15,6 +15,8 @@ EXPECTED_PAIRS = [
     "wan22_frame_repair",
     "wan22_frame_continue",
     "wan22_post_export",
+    "ltx23_video_from_keyframes",
+    "ltx23_character_board",
 ]
 
 

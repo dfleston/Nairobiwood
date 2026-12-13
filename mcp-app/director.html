@@ -12,7 +12,7 @@
       <header class="studio-header">
         <div class="brand-group">
           <h1 class="studio-title">Nairobiwood Director Studio</h1>
-          <span id="factory-badge" class="badge badge-idle">RunPod: Idle</span>
+          <span id="factory-badge" class="badge badge-idle">Cloud GPU: Idle</span>
         </div>
         <div class="header-controls">
           <div class="inline-field">
@@ -29,6 +29,7 @@
             <label for="shot-select">Shot</label>
             <select id="shot-select" name="shot_select"></select>
           </div>
+          <button type="button" id="btn-boot-wizard" class="btn-primary">Session Boot</button>
           <button type="button" id="btn-refresh" class="btn-secondary">Refresh</button>
           <button type="button" id="btn-open-browser" class="btn-secondary">Open in Browser</button>
         </div>
@@ -61,14 +62,14 @@
                     </p>
                   </div>
                 </div>
-                <form id="form-import-bible" class="form-grid" aria-label="Import Story or Production Bible">
+                <form id="form-import-bible" class="form-grid" aria-label="Import or Re-sync Production Bible">
                   <div class="field">
-                    <label for="bible-project-name">Target Project Folder (in ~/ComfyFactory/outputs)</label>
+                    <label for="bible-project-name">Target Project Folder (in ~/ComfyFactory/outputs/)</label>
                     <input
                       type="text"
                       id="bible-project-name"
                       name="project_name"
-                      value="seed-project"
+                      placeholder="new-project-name"
                       required
                       autocorrect="off"
                       autocapitalize="none"
@@ -76,20 +77,22 @@
                     />
                   </div>
                   <div class="field span-2">
-                    <label for="bible-source-path">Story JSON or StudioMode <code>project.json</code> Path</label>
+                    <label for="bible-source-path">Source Story JSON or Active <code>project.json</code> Path</label>
                     <div class="inline-input-row">
                       <input
                         type="text"
                         id="bible-source-path"
                         name="story_or_bible_path"
-                        value="/Users/leston/code/StudioMode/runs/seed-project/project.json"
-                        placeholder="/Users/leston/code/StudioMode/runs/<slug>/project.json"
+                        placeholder="Auto-synced to active project.json — or paste/browse a JSON file to import"
                         autocorrect="off"
                         autocapitalize="none"
                         spellcheck="false"
                       />
+                      <button type="button" id="btn-browse-bible" class="btn-secondary">
+                        Browse .json…
+                      </button>
                       <button type="submit" id="btn-import-bible" class="btn-primary">
-                        Load &amp; Stage Storyboard
+                        Import / Re-sync project.json
                       </button>
                     </div>
                   </div>
@@ -265,7 +268,8 @@
               <!-- 4. Frame-to-Video Direction Gate -->
               <form id="form-render" class="card render-gate" aria-labelledby="heading-video-gate">
                 <div class="card-head">
-                  <h2 id="heading-video-gate">4. Frame-to-Video Scene Direction &amp; Render Gate (Wan 2.2 MoE)</h2>
+                  <h2 id="heading-video-gate">4. Frame-to-Video Scene Direction &amp; Render Gate</h2>
+                  <span id="render-engine-badge" class="badge badge-ok">LTX-2.3 / Wan 2.2</span>
                 </div>
                 <div class="form-grid">
                   <div class="field span-2">
@@ -281,20 +285,29 @@
                     ></textarea>
                   </div>
                   <div class="field span-2">
-                    <label for="render-audio-cue">Spoken Dialogue / Audio Direction Cue (From Production Bible)</label>
+                    <label for="render-spoken-text">Spoken Dialogue Line (From Production Bible)</label>
+                    <input
+                      type="text"
+                      id="render-spoken-text"
+                      name="spoken_text"
+                      placeholder="Character dialogue or voiceover line loaded from project.json..."
+                    />
+                  </div>
+                  <div class="field span-2">
+                    <label for="render-audio-cue">Audio / Foley Direction Cue (From Production Bible)</label>
                     <input
                       type="text"
                       id="render-audio-cue"
                       name="audio_cue"
-                      placeholder="Voice/dialogue reference and foley notes..."
+                      placeholder="Room tone, acoustic space, and foley notes loaded from project.json..."
                     />
                   </div>
                   <div class="field">
                     <label for="render-duration">Duration (sec)</label>
                     <input type="number" id="render-duration" name="duration_sec" value="6" min="1" max="15" step="0.5" />
                   </div>
-                  <div class="field">
-                    <label for="render-driving">Driving Video Path (Optional DWPose)</label>
+                  <div class="field" id="field-render-driving">
+                    <label for="render-driving" id="label-render-driving">Driving Video Path (Optional DWPose — Wan 2.2)</label>
                     <input
                       type="text"
                       id="render-driving"
@@ -305,8 +318,8 @@
                       spellcheck="false"
                     />
                   </div>
-                  <div class="field">
-                    <label for="render-wav">Dialogue Audio WAV (Optional)</label>
+                  <div class="field" id="field-render-wav">
+                    <label for="render-wav" id="label-render-wav">Dialogue Audio WAV (Optional — Wan 2.2)</label>
                     <input
                       type="text"
                       id="render-wav"
@@ -317,9 +330,9 @@
                       spellcheck="false"
                     />
                   </div>
-                  <div class="checkbox-row">
+                  <div class="checkbox-row span-2">
                     <input type="checkbox" id="render-fast-distill" name="use_fast_distill_lora" />
-                    <label for="render-fast-distill">Use LightX2V 4-Step Fast Distill</label>
+                    <label for="render-fast-distill" id="label-fast-distill">Fast Distill Mode (LTX-2.3 8-Step Distilled / Wan 2.2 LightX2V 4-Step)</label>
                   </div>
                 </div>
                 <div class="actions-row">
@@ -507,6 +520,102 @@
         <button value="cancel" type="submit" autofocus class="btn-secondary">Cancel</button>
         <button type="button" id="btn-dialog-clear" class="btn-secondary">Clear Brush</button>
         <button value="apply" type="submit" class="btn-primary">Rebuild Selected Area</button>
+      </form>
+    </dialog>
+
+    <dialog id="boot-wizard-dialog" closedby="any" aria-labelledby="boot-wizard-title">
+      <div class="dialog-header">
+        <h2 id="boot-wizard-title">Nairobiwood Session Boot Wizard (Pre-Flight Gate)</h2>
+        <button type="button" id="btn-boot-close" class="btn-secondary">Close</button>
+      </div>
+      <form id="form-boot-wizard" class="form-grid" novalidate>
+        <div class="field span-2">
+          <label for="boot-shorthand">Quick Shorthand (Optional — e.g., 1, A, A1, project=pilot, char=D_Leston, 5s)</label>
+          <input
+            type="text"
+            id="boot-shorthand"
+            name="shorthand"
+            placeholder="1, A, A1, project=pilot, char=D_Leston, 5s"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+        </div>
+        <div class="field">
+          <label for="boot-topology">1. Compute Topology</label>
+          <select id="boot-topology" name="topology">
+            <option value="mixed_hybrid">[1] Mixed Hybrid (Mac Vault + 48GB GPU)</option>
+            <option value="pure_cloud">[2] Pure Cloud (Remote /workspace)</option>
+            <option value="offline_prep">[3] Offline / Zero-GPU Prep ($0/hr)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="boot-mode">2. Workload Mode</label>
+          <select id="boot-mode" name="mode">
+            <option value="inference">[A] Production Inference</option>
+            <option value="training">[B] Character LoRA Training</option>
+            <option value="hybrid_train_test">[C] Hybrid Train -&gt; Test Render</option>
+          </select>
+        </div>
+        <div class="field span-2">
+          <label for="boot-objective">3. Session Objective &amp; Verified Architecture Binding</label>
+          <select id="boot-objective" name="objective">
+            <option value="A1">[A1] Hero Dialogue &amp; Joint AV (LTX-2.3 25-Step Dev, CFG 3.0)</option>
+            <option value="A2_LTX">[A2_LTX] Start+End Frame Lock (LTX-2.3 FLF2V Guides)</option>
+            <option value="A2_WAN">[A2_WAN] Precision Blocking (Wan 2.2 MoE Low-Noise Pass 2)</option>
+            <option value="A3">[A3] Fast Animatic / Blocking (LTX-2.3 8-Step Distill)</option>
+            <option value="A4">[A4] Zero-LoRA Secondary Cast (Character Board)</option>
+            <option value="A5">[A5] Pause-and-Pivot Repair, Lip-Sync &amp; Post-Export</option>
+            <option value="B1">[B1] Train Stage 1: Spatial Identity LoRA (FLUX.1-dev)</option>
+            <option value="B2">[B2] Train Stage 3: Joint AV LoRA (LTX-2.3 22B)</option>
+            <option value="B3">[B3] Train Stage 2: Temporal Detail LoRA (Wan 2.2 Low-Noise)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="boot-project">4a. Project Name</label>
+          <input
+            type="text"
+            id="boot-project"
+            name="project_name"
+            placeholder="pilot"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+        </div>
+        <div class="field">
+          <label for="boot-character">4b. Character ID</label>
+          <input
+            type="text"
+            id="boot-character"
+            name="character_id"
+            placeholder="D_Leston"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+        </div>
+        <div class="field">
+          <label for="boot-duration">4c. Duration (sec, auto-snapped to 8k+1)</label>
+          <input type="number" id="boot-duration" name="duration_sec" value="5" min="1" max="15" step="0.5" />
+        </div>
+        <div class="field">
+          <label for="boot-guardrails-note">Locked Studio Guardrails</label>
+          <input
+            type="text"
+            id="boot-guardrails-note"
+            name="guardrails_note"
+            value="FLUX 0.85 | Fill <= 0.45 | Start Guide 1.0 | VAE float32"
+            readonly
+          />
+        </div>
+        <div id="boot-preflight-status" class="boot-preflight span-2" role="status" aria-live="polite">
+          Click "Validate Pre-Flight" to verify LoRA compatibility, dataset schema, 8k+1 snap, and 30m idle cap.
+        </div>
+        <div class="dialog-actions span-2">
+          <button type="button" id="btn-boot-validate" class="btn-secondary">Validate Pre-Flight</button>
+          <button type="submit" id="btn-boot-launch" class="btn-primary" disabled>Confirm &amp; Launch Session</button>
+        </div>
       </form>
     </dialog>
 

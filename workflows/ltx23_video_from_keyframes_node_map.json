@@ -1,0 +1,152 @@
+{
+  "start_image": {
+    "node_id": "8",
+    "input_key": "image",
+    "type": "string",
+    "description": "Approved FLUX Start Keyframe image under ComfyUI input/scratch"
+  },
+  "end_image": {
+    "node_id": "9",
+    "input_key": "image",
+    "type": "string",
+    "description": "Optional Kontext End Keyframe image for FLF2V guide anchoring"
+  },
+  "positive_prompt": {
+    "node_id": "11",
+    "input_key": "text",
+    "type": "string",
+    "description": "Positive LTX-2.3 motion, dialogue, and audio prompt"
+  },
+  "negative_prompt": {
+    "node_id": "12",
+    "input_key": "text",
+    "type": "string",
+    "description": "Negative prompt for LTX-2.3 generation"
+  },
+  "character_ltx23_lora": {
+    "node_id": "3",
+    "input_key": "lora_name",
+    "type": "string",
+    "description": "Character LTX-2.3 LoRA filename in loras/scratch"
+  },
+  "lora_strength": {
+    "node_id": "3",
+    "input_key": "strength_model",
+    "type": "float",
+    "description": "Character LTX-2.3 LoRA strength applied to Stage 1 & Stage 2"
+  },
+  "ic_lora_name": {
+    "node_id": "301",
+    "input_key": "lora_name",
+    "type": "string",
+    "description": "Optional LTX-2.3 IC-LoRA Union/Pose Control filename"
+  },
+  "ic_lora_strength": {
+    "node_id": "301",
+    "input_key": "strength_model",
+    "type": "float",
+    "description": "Optional IC-LoRA structural guidance strength"
+  },
+  "distilled_lora_strength": {
+    "node_id": "2",
+    "input_key": "strength_model",
+    "type": "float",
+    "description": "Distilled 1.1 LoRA strength (0.6 for 8-step fast, 0.0 / bypassed for 25-step dev)"
+  },
+  "start_guide_strength_s1": {
+    "node_id": "17",
+    "input_key": "strength",
+    "type": "float",
+    "description": "Stage-1 Start LTXVAddGuide strength (1.0 locks Frame 0)"
+  },
+  "start_guide_strength_s2": {
+    "node_id": "26",
+    "input_key": "strength",
+    "type": "float",
+    "description": "Stage-2 Start LTXVAddGuide strength (1.0 locks Frame 0)"
+  },
+  "end_guide_strength_s1": {
+    "node_id": "40",
+    "input_key": "strength",
+    "type": "float",
+    "description": "Stage-1 End LTXVAddGuide strength (0.70-0.85 recommended for FLF2V)"
+  },
+  "end_guide_strength_s2": {
+    "node_id": "41",
+    "input_key": "strength",
+    "type": "float",
+    "description": "Stage-2 End LTXVAddGuide strength (0.70-0.85 recommended for FLF2V)"
+  },
+  "width_stage1": {
+    "node_id": "14",
+    "input_key": "width",
+    "type": "int",
+    "description": "Stage-1 width (half target, multiple of 32)"
+  },
+  "height_stage1": {
+    "node_id": "14",
+    "input_key": "height",
+    "type": "int",
+    "description": "Stage-1 height (half target, multiple of 32)"
+  },
+  "ltx_frames": {
+    "node_id": "14",
+    "input_key": "length",
+    "type": "int",
+    "description": "Video frame count (must satisfy 8k + 1, e.g. 121 for 5.04s)"
+  },
+  "ltx_audio_frames": {
+    "node_id": "15",
+    "input_key": "frames_number",
+    "type": "int",
+    "description": "Audio latent duration matched to video frame count"
+  },
+  "steps_stage1": {
+    "node_id": "20",
+    "input_key": "steps",
+    "type": "int",
+    "description": "Stage-1 denoising steps (25 for full dev, 8 for fast distilled)"
+  },
+  "cfg_stage1": {
+    "node_id": "21",
+    "input_key": "cfg",
+    "type": "float",
+    "description": "Stage-1 CFG scale (3.0 for full dev, 1.0 for distilled)"
+  },
+  "seed_stage1": {
+    "node_id": "18",
+    "input_key": "noise_seed",
+    "type": "int",
+    "description": "Stage-1 random seed"
+  },
+  "seed_stage2": {
+    "node_id": "28",
+    "input_key": "noise_seed",
+    "type": "int",
+    "description": "Stage-2 refinement random seed"
+  },
+  "width_out": {
+    "node_id": "37",
+    "input_key": "width",
+    "type": "int",
+    "description": "Output video width (e.g. 1280)"
+  },
+  "height_out": {
+    "node_id": "37",
+    "input_key": "height",
+    "type": "int",
+    "description": "Output video height (e.g. 720)"
+  },
+  "preview_prefix": {
+    "node_id": "38",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Output filename prefix for MP4 preview"
+  },
+  "lossless_prefix": {
+    "node_id": "39",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Output filename prefix for lossless FFV1 MKV master"
+  }
+}

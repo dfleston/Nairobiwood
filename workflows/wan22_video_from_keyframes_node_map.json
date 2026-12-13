@@ -113,6 +113,18 @@
     "type": "integer",
     "description": "MoE resume step for Low-Noise pass"
   },
+  "cfg_high": {
+    "node_id": "19",
+    "input_key": "cfg",
+    "type": "float",
+    "description": "CFG scale for High-Noise pass (3.5 standard, 1.0 with LightX2V)"
+  },
+  "cfg_low": {
+    "node_id": "20",
+    "input_key": "cfg",
+    "type": "float",
+    "description": "CFG scale for Low-Noise pass (3.5 standard, 1.0 with LightX2V)"
+  },
   "lossless_prefix": {
     "node_id": "22",
     "input_key": "filename_prefix",

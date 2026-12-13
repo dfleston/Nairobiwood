@@ -14,6 +14,8 @@ import httpx
 ALLOWED_REMOTE_SCRATCH_PREFIXES = (
     "/dev/shm/factory_scratch/",
     "/tmp/factory_scratch/",
+    "/opt/ComfyUI/output/scratch/",
+    "/opt/ComfyUI/input/scratch/",
 )
 
 
@@ -165,10 +167,69 @@ class SSHTunnelManager:
         infra_dir: Path,
         *,
         bootstrap_models: bool = False,
-        timeout_sec: float = 900.0,
+        timeout_sec: float = 1800.0,
     ) -> str:
         """Upload infra scripts and bootstrap ComfyUI + scratch + ComfyUI process over SSH."""
         await self.wait_for_ssh_ready()
+        # Fast-path for pre-baked containers (e.g. ghcr.io/dfleston/nairobiwood-wan22):
+        # Entrypoint automatically runs /opt/bootstrap_wan22.sh or /opt/bootstrap_ltx23.sh and starts ComfyUI on :8188.
+        is_prebaked = False
+        try:
+            check = await self.run_remote(
+                "test -f /opt/start_ltx23_services.sh -o -f /opt/bootstrap_wan22.sh -o -f /opt/bootstrap_ltx23.sh && echo prebaked || echo vanilla"
+            )
+            is_prebaked = "prebaked" in check
+        except Exception:
+            pass
+
+        if is_prebaked:
+            # Container boots ComfyUI automatically (or via Vast.ai onstart); poll remote 8188 until responsive
+            loop = asyncio.get_running_loop()
+            start_t = loop.time()
+            deadline = start_t + timeout_sec
+            kicked_bootstrap = False
+            while loop.time() < deadline:
+                try:
+                    stats = await self.run_remote("curl -s -m 3 http://127.0.0.1:8188/system_stats || echo not_ready")
+                    if "system" in stats or "devices" in stats:
+                        return "ComfyUI active in pre-baked container."
+                except Exception:
+                    pass
+                if loop.time() - start_t >= 15.0:
+                    try:
+                        proc_state = await self.run_remote(
+                            "if pgrep -f 'bootstrap_(wan22|ltx23)\\.sh|start_ltx23_services\\.sh|main\\.py --listen|ComfyUI/main\\.py|/entrypoint\\.sh' >/dev/null 2>&1; then "
+                            "echo running; "
+                            "elif [ -f /tmp/bootstrap_wan22.log ] || [ -f /tmp/bootstrap_ltx23.log ] || [ -f /tmp/comfyui.log ]; then "
+                            "echo failed; "
+                            "else echo unstarted; fi"
+                        )
+                    except Exception:
+                        proc_state = ""
+                    if "failed" in proc_state or ("unstarted" in proc_state and kicked_bootstrap):
+                        logs = await self.run_remote(
+                            "tail -n 30 /tmp/bootstrap_wan22.log /tmp/bootstrap_ltx23.log /tmp/comfyui.log 2>/dev/null || true"
+                        )
+                        raise SSHTunnelError(
+                            f"Pre-baked container bootstrap/ComfyUI exited unexpectedly:\n{logs.strip()}"
+                        )
+                    if "unstarted" in proc_state and not kicked_bootstrap:
+                        kicked_bootstrap = True
+                        await self.run_remote(
+                            "if [ -x /opt/start_ltx23_services.sh ]; then "
+                            "/opt/start_ltx23_services.sh; "
+                            "elif [ -f /opt/bootstrap_ltx23.sh ]; then "
+                            "nohup bash -c 'PATH=/opt/venv/bin:/root/.local/bin:$PATH /opt/bootstrap_ltx23.sh > /tmp/bootstrap_ltx23.log 2>&1 && "
+                            "cd /opt/ComfyUI && exec /opt/venv/bin/python3 main.py --listen 127.0.0.1 --port 8188 "
+                            "--disable-metadata --reserve-vram 14 > /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & "
+                            "else "
+                            "nohup bash -c '/opt/bootstrap_wan22.sh > /tmp/bootstrap_wan22.log 2>&1 && "
+                            "cd /opt/ComfyUI && exec python3 main.py --listen 127.0.0.1 --port 8188 "
+                            "--disable-metadata > /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & fi"
+                        )
+                await asyncio.sleep(4.0)
+            raise SSHTunnelError("Pre-baked container timed out waiting for ComfyUI startup.")
+
         # Ensure rsync is installed on base image before uploading
         await self.run_remote("which rsync >/dev/null 2>&1 || (apt-get update -y && apt-get install -y rsync tmux)")
         remote_infra = "/workspace/nairobiwood/infra"
