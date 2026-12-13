@@ -757,7 +757,7 @@ def stage_bible_into_comfy_project(
         raw_engine = nw.get("video_engine")
         has_ltx_file = bool(ltx_lora_path or any("ltx" in f.lower() for f in char_lora_files))
         has_wan_only = any("wan" in f.lower() for f in char_lora_files) and not has_ltx_file
-        if raw_engine in ("wan22", "ltx23"):
+        if raw_engine in ("wan22", "ltx23", "ltx25"):
             video_engine = raw_engine
         elif has_wan_only:
             video_engine = "wan22"

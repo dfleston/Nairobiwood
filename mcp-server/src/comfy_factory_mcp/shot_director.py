@@ -757,17 +757,22 @@ class ShotDirector:
         lora_strength: float | None = None,
         seed: int | None = None,
         unload_models: bool = False,
-        engine: Literal["wan22", "ltx23"] | None = None,
+        engine: Literal["wan22", "ltx23", "ltx25"] | None = None,
         enable_flf2v_guides: bool | None = None,
         start_guide_strength: float = 1.0,
         end_guide_strength: float = 0.80,
         ic_lora_name: str | None = None,
         ic_lora_strength: float = 0.85,
+        load_character_lora: bool = True,
     ) -> ShotManifest:
-        """Approve Start/End keyframes, free temporary VRAM cache, and render Wan 2.2 or LTX-2.3 video."""
+        """Approve Start/End keyframes, free temporary VRAM cache, and render Wan 2.2 or LTX-2.3 video.
+
+        Set ``load_character_lora=False`` to render with no character LoRA (the character LoRA node is
+        bypassed); used for zero-LoRA engine/container validation runs.
+        """
         sdir = self.shot_dir(project_name, shot_id)
         manifest = self.load_shot_manifest(sdir)
-        active_engine: Literal["wan22", "ltx23"] = engine or manifest.engine or "ltx23"
+        active_engine: Literal["wan22", "ltx23", "ltx25"] = engine or manifest.engine or "ltx23"
         if not manifest.keyframes.start_frame_path or not Path(manifest.keyframes.start_frame_path).exists():
             raise FileNotFoundError("Start keyframe must exist before approving video render.")
 
@@ -780,8 +785,8 @@ class ShotDirector:
         elif "use_fast_distill_lora" in sess_s2 and active_engine == sess_s2.get("engine"):
             resolved_fast_distill = bool(sess_s2["use_fast_distill_lora"])
         else:
-            # Hero 25-step dev (CFG=3.0) by default for LTX-2.3; 4-step LightX2V fast mode for Wan 2.2
-            resolved_fast_distill = False if active_engine == "ltx23" else True
+            # Hero 25-step dev (CFG=3.0) by default for LTX-2.3 / LTX-2.5; 4-step LightX2V fast mode for Wan 2.2
+            resolved_fast_distill = False if active_engine in ("ltx23", "ltx25") else True
 
         tunnel = self._ensure_cloud_ready()
         await self.comfy.free_vram(unload_models=unload_models, free_memory=True)
@@ -804,7 +809,7 @@ class ShotDirector:
         active_cue = audio_cue.strip() if audio_cue is not None else (manifest.audio_cue or "").strip()
         active_prompt = motion_prompt
         trigger_word = next((c.trigger_word.strip() for c in manifest.characters if c.trigger_word.strip()), "")
-        if active_engine == "ltx23":
+        if active_engine in ("ltx23", "ltx25"):
             if trigger_word and trigger_word.lower() not in active_prompt.lower():
                 active_prompt = f"{trigger_word}, {active_prompt}"
             if active_spoken and active_spoken.lower() not in active_prompt.lower():
@@ -824,16 +829,19 @@ class ShotDirector:
             start_local = Path(manifest.keyframes.start_frame_path)
             start_rel = await self.comfy.upload_image(start_local, subfolder=f"scratch/{scratch_tag}")
 
-            if active_engine == "ltx23":
+            if active_engine in ("ltx23", "ltx25"):
                 explicit_lora = next((c.ltx_lora_path for c in manifest.characters if c.ltx_lora_path), None)
                 hf_ltx = next((c.hf_ltx_lora for c in manifest.characters if c.hf_ltx_lora), None)
-                lora_rel = await self._upload_character_lora(
-                    manifest.character_name,
-                    "ltx23",
-                    scratch_tag,
-                    explicit_lora_path=explicit_lora,
-                    hf_ref=hf_ltx,
-                )
+                if load_character_lora:
+                    lora_rel = await self._upload_character_lora(
+                        manifest.character_name,
+                        "ltx23",
+                        scratch_tag,
+                        explicit_lora_path=explicit_lora,
+                        hf_ref=hf_ltx,
+                    )
+                else:
+                    lora_rel = f"scratch/{scratch_tag}/missing_ltx23.safetensors"
                 has_end_frame = bool(
                     manifest.keyframes.end_frame_path and Path(manifest.keyframes.end_frame_path).exists()
                 )
@@ -848,7 +856,10 @@ class ShotDirector:
                 steps_stage1 = 8 if resolved_fast_distill else 25
                 cfg_stage1 = 1.0 if resolved_fast_distill else 3.0
                 distilled_strength = 0.6 if resolved_fast_distill else 0.0
-                wf, nm = self.comfy.load_workflow_and_map("ltx23_video_from_keyframes")
+                ltx_workflow = (
+                    "ltx25_video_from_keyframes" if active_engine == "ltx25" else "ltx23_video_from_keyframes"
+                )
+                wf, nm = self.comfy.load_workflow_and_map(ltx_workflow)
                 patched = self.comfy.patch_workflow(
                     wf,
                     nm,
@@ -906,12 +917,15 @@ class ShotDirector:
                     fun_strength = 0.85
 
                 explicit_wan_lora = next((c.ltx_lora_path for c in manifest.characters if c.ltx_lora_path), None)
-                lora_rel = await self._upload_character_lora(
-                    manifest.character_name,
-                    "wan22",
-                    scratch_tag,
-                    explicit_lora_path=explicit_wan_lora,
-                )
+                if load_character_lora:
+                    lora_rel = await self._upload_character_lora(
+                        manifest.character_name,
+                        "wan22",
+                        scratch_tag,
+                        explicit_lora_path=explicit_wan_lora,
+                    )
+                else:
+                    lora_rel = f"scratch/{scratch_tag}/missing_wan22.safetensors"
                 steps = 4 if resolved_fast_distill else 24
                 handoff = 2 if resolved_fast_distill else 12
                 lightx2v = 1.0 if resolved_fast_distill else 0.0
@@ -972,7 +986,7 @@ class ShotDirector:
                     for fun_nid in ("14", "15", "16", "18"):
                         patched.pop(fun_nid, None)
             await self.comfy.queue_and_wait(patched)
-            if active_engine == "ltx23" and hasattr(tunnel, "run_remote"):
+            if active_engine in ("ltx23", "ltx25") and hasattr(tunnel, "run_remote"):
                 m_remote = (
                     await tunnel.run_remote(
                         f"f=$(ls -1 {remote_renders}/shot_master*-audio.mkv 2>/dev/null | head -n 1); "
@@ -1005,7 +1019,9 @@ class ShotDirector:
         if audio_cue is not None:
             manifest.audio_cue = active_cue
         manifest.duration_sec = float(info["duration_sec"] or effective_duration)
-        manifest.total_frames = int(info["frame_count"] or (ltx_frames if active_engine == "ltx23" else wan_frames))
+        manifest.total_frames = int(
+            info["frame_count"] or (ltx_frames if active_engine in ("ltx23", "ltx25") else wan_frames)
+        )
         manifest.master_video_path = str(master_local)
         manifest.preview_video_path = str(preview_local)
         build_contact_strip(master_local, strip_local, num_samples=6)
@@ -1206,7 +1222,7 @@ class ShotDirector:
         seed: int = 42,
         project_name: str | None = None,
         shot_id: str | None = None,
-        engine: Literal["wan22", "ltx23"] | None = None,
+        engine: Literal["wan22", "ltx23", "ltx25"] | None = None,
         frame_index: int | None = None,
         source_video_path: str | None = None,
         use_fast_distill_lora: bool = False,
@@ -1217,7 +1233,7 @@ class ShotDirector:
             sdir = self.shot_dir(project_name, shot_id)
             if (sdir / "shot.manifest.json").exists():
                 shot_manifest = self.load_shot_manifest(sdir)
-        active_engine: Literal["wan22", "ltx23"] = engine or (shot_manifest.engine if shot_manifest else "ltx23")
+        active_engine: Literal["wan22", "ltx23", "ltx25"] = engine or (shot_manifest.engine if shot_manifest else "ltx23")
 
         resolved_ckpt_dir = checkpoint_dir
         if frame_index is not None and (not resolved_ckpt_dir or f"f{frame_index:04d}_checkpoint" not in resolved_ckpt_dir):
@@ -1290,7 +1306,7 @@ class ShotDirector:
                 await self.comfy.queue_and_wait(patched)
                 await tunnel.rsync_download(f"{remote_renders}/branch_lipsync*.mkv", tail_local)
                 raw_tail.unlink(missing_ok=True)
-            elif active_engine == "ltx23":
+            elif active_engine in ("ltx23", "ltx25"):
                 ltx_frames_req = compute_ltx_shot_frames(remaining_frames / max(checkpoint.fps, 1.0), fps=int(checkpoint.fps or 24))
                 wan_frames_req = ltx_frames_req
                 repaired_local = Path(checkpoint.repaired_frame_path or checkpoint.raw_frame_path)
@@ -1322,7 +1338,10 @@ class ShotDirector:
                 steps_stage1 = 8 if use_fast_distill_lora else 25
                 cfg_stage1 = 1.0 if use_fast_distill_lora else 3.0
                 distilled_strength = 0.6 if use_fast_distill_lora else 0.0
-                wf, nm = self.comfy.load_workflow_and_map("ltx23_video_from_keyframes")
+                ltx_workflow = (
+                    "ltx25_video_from_keyframes" if active_engine == "ltx25" else "ltx23_video_from_keyframes"
+                )
+                wf, nm = self.comfy.load_workflow_and_map(ltx_workflow)
                 patched = self.comfy.patch_workflow(
                     wf,
                     nm,

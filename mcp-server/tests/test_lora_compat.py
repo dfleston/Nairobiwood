@@ -71,10 +71,15 @@ def test_validate_engine_lora_compatibility(tmp_path: Path) -> None:
     assert not ok_wan_on_ltx and arch1 == "wan22" and "wan 2.2" in msg1.lower()
 
     ok_ltx_on_wan, arch2, msg2 = validate_engine_lora_compatibility("wan22", ltx)
-    assert not ok_ltx_on_wan and arch2 == "ltx23" and "ltx-2.3" in msg2.lower()
+    assert not ok_ltx_on_wan and arch2 == "ltx23" and "ltx" in msg2.lower()
 
     ok_flux, arch3, msg3 = validate_engine_lora_compatibility("ltx23", flux)
     assert not ok_flux and arch3 == "flux" and "flux" in msg3.lower()
+
+    # LTX-2.5 shares the LTX LoRA architecture: 2.3 LoRAs are accepted, Wan 2.2 is not.
+    assert validate_engine_lora_compatibility("ltx25", ltx)[0] is True
+    assert validate_engine_lora_compatibility("ltx25", wan)[0] is False
+    assert validate_engine_lora_compatibility("ltx25", flux)[0] is False
 
 
 def test_cast_config_blocks_incompatible_lora_and_allows_compatible(tmp_path: Path) -> None:

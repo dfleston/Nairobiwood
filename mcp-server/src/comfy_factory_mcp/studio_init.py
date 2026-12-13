@@ -99,6 +99,18 @@ FALLBACK_SESSION_DEFAULTS: dict[str, Any] = {
             "flf2v_end_strength": 0.8,
             "optional_ic_lora": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
         },
+        "A1_LTX25": {
+            "mode": "inference",
+            "name": "Hero Dialogue & Joint Audio-Video (LTX-2.5)",
+            "video_engine": "ltx25",
+            "pipeline": "ltx25_video_from_keyframes",
+            "keyframe_pipeline": "wan22_keyframes",
+            "required_lora_stages": ["flux", "ltx23"],
+            "use_fast_distill_lora": False,
+            "steps": 25,
+            "cfg": 3.0,
+            "enable_flf2v_guides": False,
+        },
         "A2_WAN": {
             "mode": "inference",
             "name": "Precision Blocking / Dual Keyframe & DWPose (Wan 2.2 MoE)",
@@ -403,7 +415,8 @@ class SessionWizard:
             "**Nairobiwood Studio Boot**\n"
             "1. **Topology:** `[1] Mixed Hybrid (Mac Vault + 48GB L40S)` | `[2] Pure Cloud` | `[3] Offline Prep`\n"
             "2. **Mode:** `[A] Inference` | `[B] Train LoRA` | `[C] Train + Test`\n"
-            "3. **Objective:** `[A1] LTX-2.3 Hero Dialogue (25-step Dev)` | `[A2_LTX] LTX-2.3 Start+End Frame Lock` | "
+            "3. **Objective:** `[A1] LTX-2.3 Hero Dialogue (25-step Dev)` | `[A1_LTX25] LTX-2.5 Hero Dialogue` | "
+            "`[A2_LTX] LTX-2.3 Start+End Frame Lock` | "
             "`[A2_WAN] Wan 2.2 Start+End Frame Lock` | `[A3] LTX-2.3 Fast Blocking (8-step)` | "
             "`[A4] Zero-LoRA Cast` | `[A5] Repair / Post-Export` | `[B1] FLUX` | `[B2] LTX-2.3 AV` | `[B3] Wan 2.2 Low-Noise`\n"
             f"4. **Globals:** Project (`{proj_hint}`) | Character (`{char_hint}`) | "
@@ -427,7 +440,7 @@ class SessionWizard:
             cand = Path(os.path.expanduser(str(explicit_lora)))
             if not cand.is_absolute():
                 cand = self.settings.resolved_data_dir() / cand
-            if video_engine in ("ltx23", "wan22"):
+            if video_engine in ("ltx23", "ltx25", "wan22"):
                 ok_compat, arch, reason = validate_engine_lora_compatibility(video_engine, cand)
                 if not ok_compat:
                     return {

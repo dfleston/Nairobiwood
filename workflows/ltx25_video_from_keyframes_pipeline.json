@@ -1,0 +1,745 @@
+{
+  "900": {
+    "class_type": "MarkdownNote",
+    "inputs": {
+      "text": "### LTX-2.5 Video From Approved Keyframes (Joint Audio-Video FLF2V Two-Stage)\n**Purpose:** Animates an approved FLUX Start Keyframe (and optional Kontext End Keyframe) via dual `LTXVAddGuide` (`frame_idx=0` @ `1.0` + `frame_idx=-1` @ `0.80`) + `LTXVCropGuides` + synchronized 48 kHz stereo audio.\n\n- **Node `2` (Distilled LoRA) vs. Node `20` (`LTXVScheduler`):** Default Hero mode bypasses Node `2` (`use_fast_distill_lora=False`) and runs `steps=25`, `cfg=3.0` on full `dev`. Fast blocking uses Distilled LoRA `0.6`, `steps=8`, `cfg=1.0`.\n- **Node `3` (Character LoRA) & Node `301` (Optional IC-LoRA):** Applies Character LoRA + optional Pose/Union `IC-LoRA` cleanly without `Best_FaceID_CharacterSheet` collision. Include `<trigger>` in Node `11`!\n- **Nodes `24` & `34` (`LTXVCropGuides`) + Node `35` (`LTXVTiledVAEDecode`):** Strips guide latents before 2x upscale and before `float32` 2×2 tiled decode so 48 GB GPUs never OOM and 16-bit FFV1 output never overflows."
+    },
+    "_meta": {
+      "title": "📖 READ FIRST — LTX-2.5 Keyframe-to-AV FLF2V Pipeline",
+      "description": "Overview sticky note stripped automatically before headless ComfyUI API submission."
+    }
+  },
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "[1] Load LTX-2.5 22B Dev Transformer (FP8)",
+      "description": "Loads the LTX-2.5 22B joint audio-video DiT backbone."
+    }
+  },
+  "2": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "lora_name": "ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
+      "strength_model": 0.6
+    },
+    "_meta": {
+      "title": "[2] Distilled 1.1 Speed LoRA (0.6 Fast / Bypassed in 25-Step Dev)",
+      "description": "Enables 8-step fast rendering; bypassed in 25-step full dev mode for maximum likeness."
+    }
+  },
+  "3": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "lora_name": "scratch/character_ltx25.safetensors",
+      "strength_model": 0.9
+    },
+    "_meta": {
+      "title": "[3] Private Character LTX-2.5 LoRA (Wired to Stage 1 & Stage 2)",
+      "description": "Applies the trained character LoRA cleanly without Best_FaceID collision."
+    }
+  },
+  "301": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "lora_name": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors",
+      "strength_model": 0.85
+    },
+    "_meta": {
+      "title": "[301] Optional LTX-2.5 IC-LoRA Union/Pose Control",
+      "description": "Layers optional IC-LoRA structural/choreography guidance alongside the character LoRA; bypassed when omitted."
+    }
+  },
+  "4": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+      "type": "ltxv",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "[4] Load LTX-2.5 Gemma-4 12B Text Encoder",
+      "description": "Encodes natural-language visual, motion, dialogue, and foley prompts for LTX-2.5."
+    }
+  },
+  "5": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "ltx-2.5-video-vae-bf16.safetensors"
+    },
+    "_meta": {
+      "title": "[5] Load LTX-2.5 Video VAE",
+      "description": "32x spatial / 8x temporal causal video autoencoder."
+    }
+  },
+  "6": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "ltx-2.5-audio-vae-bf16.safetensors"
+    },
+    "_meta": {
+      "title": "[6] Load LTX-2.5 Audio VAE + Vocoder",
+      "description": "Generates 48 kHz stereo dialogue and foley synchronized to video latents."
+    }
+  },
+  "7": {
+    "class_type": "LatentUpscaleModelLoader",
+    "inputs": {
+      "model_name": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    },
+    "_meta": {
+      "title": "[7] Load LTX-2.5 2x Latent Spatial Upscaler",
+      "description": "Upsamples Stage 1 video latents cleanly before Stage 2 refinement."
+    }
+  },
+  "8": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "scratch/start_frame.png"
+    },
+    "_meta": {
+      "title": "[8] Load Approved FLUX Start Keyframe",
+      "description": "Pins Frame 0 identity, wardrobe, and lighting from Director Studio."
+    }
+  },
+  "9": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "scratch/end_frame.png"
+    },
+    "_meta": {
+      "title": "[9] Load Optional Kontext End Keyframe (FLF2V)",
+      "description": "Optional target End Keyframe pinned to frame_idx=-1 via LTXVAddGuide; bypassed when single-frame I2V."
+    }
+  },
+  "11": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "4",
+        0
+      ],
+      "text": "cinematic character performance with synchronized audio"
+    },
+    "_meta": {
+      "title": "[11] Positive Motion + Dialogue + Audio Prompt (Include Trigger Token)",
+      "description": "Text conditioning driving motion, speech, and synchronized acoustic foley."
+    }
+  },
+  "12": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "4",
+        0
+      ],
+      "text": "pc game, console game, video game, cartoon, childish, ugly, artifacts, low resolution, blurry, jagged edges, distorted anatomy"
+    },
+    "_meta": {
+      "title": "[12] Negative Prompt",
+      "description": "Suppresses synthetic textures, jitter, and anatomical artifacts."
+    }
+  },
+  "13": {
+    "class_type": "LTXVConditioning",
+    "inputs": {
+      "positive": [
+        "11",
+        0
+      ],
+      "negative": [
+        "12",
+        0
+      ],
+      "frame_rate": 24.0
+    },
+    "_meta": {
+      "title": "[13] Pack LTX-2.5 Conditioning @ 24 fps",
+      "description": "Binds frame rate metadata into positive and negative embeddings."
+    }
+  },
+  "14": {
+    "class_type": "EmptyLTXVLatentVideo",
+    "inputs": {
+      "width": 640,
+      "height": 352,
+      "length": 121,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "[14] Stage-1 Video Latent Grid (Length = 8k + 1)",
+      "description": "Creates Stage-1 half-resolution video latent (e.g., 640x352, 121 frames = 5.04s)."
+    }
+  },
+  "15": {
+    "class_type": "LTXVEmptyLatentAudio",
+    "inputs": {
+      "audio_vae": [
+        "6",
+        0
+      ],
+      "frames_number": 121,
+      "frame_rate": 24,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "[15] Stage-1 Audio Latent Buffer",
+      "description": "Allocates synchronized stereo audio latent buffer matching video frame count."
+    }
+  },
+  "17": {
+    "class_type": "LTXVAddGuide",
+    "inputs": {
+      "positive": [
+        "13",
+        0
+      ],
+      "negative": [
+        "13",
+        1
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "latent": [
+        "14",
+        0
+      ],
+      "image": [
+        "8",
+        0
+      ],
+      "frame_idx": 0,
+      "strength": 1.0
+    },
+    "_meta": {
+      "title": "[17] Stage-1 Start Guide Anchor (frame_idx=0, strength=1.0)",
+      "description": "Locks Frame 0 pixel-accurately onto the approved FLUX Start Keyframe."
+    }
+  },
+  "40": {
+    "class_type": "LTXVAddGuide",
+    "inputs": {
+      "positive": [
+        "17",
+        0
+      ],
+      "negative": [
+        "17",
+        1
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "latent": [
+        "17",
+        2
+      ],
+      "image": [
+        "9",
+        0
+      ],
+      "frame_idx": -1,
+      "strength": 0.8
+    },
+    "_meta": {
+      "title": "[40] Stage-1 End Guide Anchor (frame_idx=-1, FLF2V)",
+      "description": "Anchors the final frame onto the Kontext End Keyframe; bypassed when no End Frame exists."
+    }
+  },
+  "950": {
+    "class_type": "VRAM_Debug",
+    "inputs": {
+      "empty_cache": true,
+      "gc_collect": true,
+      "unload_all_models": true,
+      "any_input": [
+        "40",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[950] Unload Gemma-4 Before LTX 22B Loads (Lever 1b)",
+      "description": "Frees the 14.8 GB Gemma-4 text encoder + cached VAEs after text encoding and before the Stage-1 sampler loads the 22B transformer. any_output passes the Stage-1 positive conditioning through unchanged, forcing this node to run before nodes 21/22. Set unload_all_models=false to disable."
+    }
+  },
+  "16": {
+    "class_type": "LTXVConcatAVLatent",
+    "inputs": {
+      "video_latent": [
+        "40",
+        2
+      ],
+      "audio_latent": [
+        "15",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[16] Concatenate Stage-1 Video + Audio Latents",
+      "description": "Forms joint audio-video latent tensor for simultaneous diffusion."
+    }
+  },
+  "18": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    },
+    "_meta": {
+      "title": "[18] Stage-1 Random Seed",
+      "description": "Controls initial composition and motion seed for Stage 1."
+    }
+  },
+  "19": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "_meta": {
+      "title": "[19] Stage-1 Euler Sampler",
+      "description": "Deterministic sampler compatible with both 8-step distilled and 25-step dev schedules."
+    }
+  },
+  "20": {
+    "class_type": "LTXVScheduler",
+    "inputs": {
+      "steps": 25,
+      "max_shift": 2.05,
+      "base_shift": 0.95,
+      "stretch": true,
+      "terminal": 0.1,
+      "latent": [
+        "16",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[20] Stage-1 LTXV Sigma Schedule (25 Dev / 8 Fast)",
+      "description": "Computes sequence-length-shifted noise schedule; defaults to 25 steps for hero dev mode."
+    }
+  },
+  "21": {
+    "class_type": "CFGGuider",
+    "inputs": {
+      "model": [
+        "301",
+        0
+      ],
+      "positive": [
+        "950",
+        0
+      ],
+      "negative": [
+        "40",
+        1
+      ],
+      "cfg": 3.0
+    },
+    "_meta": {
+      "title": "[21] Stage-1 Guider (CFG 3.0 Dev / 1.0 Fast)",
+      "description": "Applies LoRA-adapted model and guide conditioning for Stage 1 denoising."
+    }
+  },
+  "22": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "18",
+        0
+      ],
+      "guider": [
+        "21",
+        0
+      ],
+      "sampler": [
+        "19",
+        0
+      ],
+      "sigmas": [
+        "20",
+        0
+      ],
+      "latent_image": [
+        "16",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[22] Stage-1 Joint AV Denoise",
+      "description": "Denoises motion, scene, and synchronized audio at base resolution."
+    }
+  },
+  "23": {
+    "class_type": "LTXVSeparateAVLatent",
+    "inputs": {
+      "av_latent": [
+        "22",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[23] Separate Stage-1 Video & Audio Latents",
+      "description": "Splits video latents for guide cropping and 2x spatial upscaling while carrying audio forward."
+    }
+  },
+  "24": {
+    "class_type": "LTXVCropGuides",
+    "inputs": {
+      "positive": [
+        "40",
+        0
+      ],
+      "negative": [
+        "40",
+        1
+      ],
+      "latent": [
+        "23",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[24] Strip Stage-1 Guide Latents Before 2x Upscale",
+      "description": "Crops appended LTXVAddGuide latents before LTXVLatentUpsampler to prevent length/color corruption."
+    }
+  },
+  "25": {
+    "class_type": "LTXVLatentUpsampler",
+    "inputs": {
+      "samples": [
+        "24",
+        2
+      ],
+      "upscale_model": [
+        "7",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[25] 2x Latent Spatial Upscaler",
+      "description": "Upsamples cropped Stage-1 video latent cleanly to 1280x704 latent geometry."
+    }
+  },
+  "26": {
+    "class_type": "LTXVAddGuide",
+    "inputs": {
+      "positive": [
+        "24",
+        0
+      ],
+      "negative": [
+        "24",
+        1
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "latent": [
+        "25",
+        0
+      ],
+      "image": [
+        "8",
+        0
+      ],
+      "frame_idx": 0,
+      "strength": 1.0
+    },
+    "_meta": {
+      "title": "[26] Stage-2 Start Guide Anchor (frame_idx=0, strength=1.0)",
+      "description": "Re-anchors crisp high-res Start Keyframe onto Stage-2 upscaled latent."
+    }
+  },
+  "41": {
+    "class_type": "LTXVAddGuide",
+    "inputs": {
+      "positive": [
+        "26",
+        0
+      ],
+      "negative": [
+        "26",
+        1
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "latent": [
+        "26",
+        2
+      ],
+      "image": [
+        "9",
+        0
+      ],
+      "frame_idx": -1,
+      "strength": 0.8
+    },
+    "_meta": {
+      "title": "[41] Stage-2 End Guide Anchor (frame_idx=-1, FLF2V)",
+      "description": "Re-anchors optional Kontext End Keyframe on Stage-2 upscaled latent; bypassed when omitted."
+    }
+  },
+  "27": {
+    "class_type": "LTXVConcatAVLatent",
+    "inputs": {
+      "video_latent": [
+        "41",
+        2
+      ],
+      "audio_latent": [
+        "23",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "[27] Pack Stage-2 Video + Audio Latents",
+      "description": "Recombines upscaled video latent with audio latent for Stage-2 refinement."
+    }
+  },
+  "28": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    },
+    "_meta": {
+      "title": "[28] Stage-2 Refine Seed",
+      "description": "Noise seed for the 3-step spatial refinement pass."
+    }
+  },
+  "29": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "_meta": {
+      "title": "[29] Stage-2 Euler Sampler",
+      "description": "Refinement sampler for Stage-2 latent sharpening."
+    }
+  },
+  "30": {
+    "class_type": "ManualSigmas",
+    "inputs": {
+      "sigmas": "0.85, 0.7250, 0.4219, 0.0"
+    },
+    "_meta": {
+      "title": "[30] Stage-2 Refine Schedule (3 Steps)",
+      "description": "Short high-res refinement noise schedule after 2x latent upscaling."
+    }
+  },
+  "31": {
+    "class_type": "CFGGuider",
+    "inputs": {
+      "model": [
+        "301",
+        0
+      ],
+      "positive": [
+        "41",
+        0
+      ],
+      "negative": [
+        "41",
+        1
+      ],
+      "cfg": 1.0
+    },
+    "_meta": {
+      "title": "[31] Stage-2 Guider (Includes Character LoRA)",
+      "description": "Applies Character LoRA at high resolution so fine facial details lock cleanly."
+    }
+  },
+  "32": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "28",
+        0
+      ],
+      "guider": [
+        "31",
+        0
+      ],
+      "sampler": [
+        "29",
+        0
+      ],
+      "sigmas": [
+        "30",
+        0
+      ],
+      "latent_image": [
+        "27",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[32] Stage-2 High-Res Refinement",
+      "description": "Sharpens skin, eye, fabric, and acoustic transients at 1280x704."
+    }
+  },
+  "33": {
+    "class_type": "LTXVSeparateAVLatent",
+    "inputs": {
+      "av_latent": [
+        "32",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[33] Separate Final Video & Audio Latents",
+      "description": "Splits finished video and audio latents for guide cropping and independent VAE decoding."
+    }
+  },
+  "34": {
+    "class_type": "LTXVCropGuides",
+    "inputs": {
+      "positive": [
+        "41",
+        0
+      ],
+      "negative": [
+        "41",
+        1
+      ],
+      "latent": [
+        "33",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[34] Strip Stage-2 Guide Latents Before VAE Decode",
+      "description": "Crops appended LTXVAddGuide frames before LTXVTiledVAEDecode to eliminate tail bleed."
+    }
+  },
+  "35": {
+    "class_type": "LTXVTiledVAEDecode",
+    "inputs": {
+      "vae": [
+        "5",
+        0
+      ],
+      "latents": [
+        "34",
+        2
+      ],
+      "horizontal_tiles": 2,
+      "vertical_tiles": 2,
+      "overlap": 1,
+      "last_frame_fix": false,
+      "working_device": "auto",
+      "working_dtype": "float32"
+    },
+    "_meta": {
+      "title": "[35] LTXV Tiled Video VAE Decode (2x2 float32 — Safe 16-bit FFV1 + 48GB VRAM)",
+      "description": "Decodes high-resolution video latents in 2x2 overlapping tiles without OOMing 48 GB GPUs."
+    }
+  },
+  "36": {
+    "class_type": "LTXVAudioVAEDecode",
+    "inputs": {
+      "samples": [
+        "33",
+        1
+      ],
+      "audio_vae": [
+        "6",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[36] Decode Synchronized Audio Waveform (48 kHz)",
+      "description": "Decodes audio latents into stereo audio paired to the video timeline."
+    }
+  },
+  "37": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "35",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": 1280,
+      "height": 720,
+      "crop": "center"
+    },
+    "_meta": {
+      "title": "[37] Standardize Output to 1280x720",
+      "description": "Aligns height cleanly from 704 to standard 1280x720 HD canvas."
+    }
+  },
+  "38": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": [
+        "37",
+        0
+      ],
+      "audio": [
+        "36",
+        0
+      ],
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "scratch/shot_preview",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": false,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "[38] Save Director Preview (.mp4 + Muxed Audio)",
+      "description": "H.264 MP4 preview with muxed 48 kHz audio for instant review in Director Studio."
+    }
+  },
+  "39": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": [
+        "37",
+        0
+      ],
+      "audio": [
+        "36",
+        0
+      ],
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "scratch/shot_master_lossless",
+      "format": "video/ffv1-mkv",
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "[39] Save Lossless Archival Master (FFV1 .mkv + Audio)",
+      "description": "Lossless master with muxed audio for Pause-and-Pivot splicing and final export."
+    }
+  }
+}

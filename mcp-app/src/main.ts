@@ -27,7 +27,7 @@ interface BibleCharacter {
     nairobiwood?: {
       mode?: string;
       lora_name?: string | null;
-      video_engine?: 'wan22' | 'ltx23';
+      video_engine?: 'wan22' | 'ltx23' | 'ltx25';
       ltx_lora?: string | null;
       trigger_word?: string;
       lora_strength?: number;
@@ -99,7 +99,7 @@ interface ShotManifest {
   duration_sec: number;
   fps: number;
   total_frames: number;
-  engine?: 'wan22' | 'ltx23';
+  engine?: 'wan22' | 'ltx23' | 'ltx25';
   preview_video_path?: string;
   master_video_path?: string;
   keyframes: {
@@ -608,6 +608,7 @@ async function init(): Promise<void> {
   }
 
   function formatArchLabel(arch: string): string {
+    if (arch === 'ltx25') return 'LTX-2.5';
     if (arch === 'ltx23') return 'LTX-2.3';
     if (arch === 'wan22') return 'Wan 2.2';
     if (arch === 'flux') return 'FLUX Keyframe';
@@ -617,6 +618,9 @@ async function init(): Promise<void> {
   function isEngineLoraCompatible(engine: string, arch: string): boolean {
     if (!arch || arch === 'unknown' || arch === 'none') return true;
     if (arch === 'flux') return false;
+    // LTX-2.3 and LTX-2.5 share the LTX LoRA family (2.3 LoRAs run on 2.5 unchanged).
+    const isLtxEngine = engine === 'ltx23' || engine === 'ltx25';
+    if (isLtxEngine && (arch === 'ltx23' || arch === 'ltx25')) return true;
     return engine === arch;
   }
 
@@ -701,6 +705,7 @@ async function init(): Promise<void> {
                 <label style="font-size:11px;">Engine
                   <select class="cast-engine-select" data-char-name="${escapeHtml(ch.name)}">
                     <option value="ltx23" ${activeEngine === 'ltx23' ? 'selected' : ''}>LTX-2.3 (Audio)</option>
+                    <option value="ltx25" ${activeEngine === 'ltx25' ? 'selected' : ''}>LTX-2.5 (Audio)</option>
                     <option value="wan22" ${activeEngine === 'wan22' ? 'selected' : ''}>Wan 2.2 MoE</option>
                   </select>
                 </label>
@@ -730,7 +735,7 @@ async function init(): Promise<void> {
       if (!proj) return;
       const engEl = cardEl.querySelector<HTMLSelectElement>('.cast-engine-select');
       const loraEl = cardEl.querySelector<HTMLSelectElement>('.cast-lora-select');
-      const eng = (engEl?.value || 'ltx23') as 'wan22' | 'ltx23';
+      const eng = (engEl?.value || 'ltx23') as 'wan22' | 'ltx23' | 'ltx25';
       const loraVal = loraEl?.value || '';
       if (loraVal) {
         const chosenArch = inferLoraArch(loraVal, archMap);
@@ -785,7 +790,7 @@ async function init(): Promise<void> {
       btn.addEventListener('click', async () => {
         const cid = btn.dataset.charId;
         const cname = btn.dataset.charName || cid;
-        const currentEng = (btn.dataset.videoEngine || 'ltx23') as 'wan22' | 'ltx23';
+        const currentEng = (btn.dataset.videoEngine || 'ltx23') as 'wan22' | 'ltx23' | 'ltx25';
         const proj = currentState.active_project || $<HTMLInputElement>('bible-project-name').value.trim();
         if (!cid || !proj) return;
         btn.disabled = true;
@@ -1159,20 +1164,23 @@ async function init(): Promise<void> {
       syncIfIdle($<HTMLInputElement>('render-duration'), String(manifest.duration_sec || 6));
 
       const activeEngine = manifest.engine || 'ltx23';
-      $<HTMLHeadingElement>('heading-video-gate').textContent =
-        activeEngine === 'ltx23'
-          ? '4. Frame-to-Video Scene Direction & Render Gate (LTX-2.3 Joint Audio-Video)'
-          : '4. Frame-to-Video Scene Direction & Render Gate (Wan 2.2 MoE)';
-      $<HTMLSpanElement>('render-engine-badge').textContent =
-        activeEngine === 'ltx23' ? 'LTX-2.3 (22B + 48 kHz Audio)' : 'Wan 2.2 (14B MoE)';
-      $<HTMLLabelElement>('label-fast-distill').textContent =
-        activeEngine === 'ltx23'
-          ? 'Fast Distill Mode — LTX-2.3 Distilled 1.1 (8 steps, CFG 1.0; uncheck for 25-step Full Dev + max LoRA likeness)'
-          : 'Fast Distill Mode — Wan 2.2 LightX2V (4 steps, CFG 1.0; uncheck for 24-step Full MoE, CFG 3.5)';
+      const isLtxEngine = activeEngine === 'ltx23' || activeEngine === 'ltx25';
+      const ltxLabel = activeEngine === 'ltx25' ? 'LTX-2.5' : 'LTX-2.3';
+      $<HTMLHeadingElement>('heading-video-gate').textContent = isLtxEngine
+        ? `4. Frame-to-Video Scene Direction & Render Gate (${ltxLabel} Joint Audio-Video)`
+        : '4. Frame-to-Video Scene Direction & Render Gate (Wan 2.2 MoE)';
+      $<HTMLSpanElement>('render-engine-badge').textContent = activeEngine === 'ltx25'
+        ? 'LTX-2.5 (22B + 48 kHz Audio)'
+        : activeEngine === 'ltx23'
+          ? 'LTX-2.3 (22B + 48 kHz Audio)'
+          : 'Wan 2.2 (14B MoE)';
+      $<HTMLLabelElement>('label-fast-distill').textContent = isLtxEngine
+        ? `Fast Distill Mode — ${ltxLabel} Distilled (8 steps, CFG 1.0; uncheck for 25-step Full Dev + max LoRA likeness)`
+        : 'Fast Distill Mode — Wan 2.2 LightX2V (4 steps, CFG 1.0; uncheck for 24-step Full MoE, CFG 3.5)';
       const drivingField = document.getElementById('field-render-driving');
       const wavField = document.getElementById('field-render-wav');
-      if (drivingField) drivingField.style.opacity = activeEngine === 'ltx23' ? '0.55' : '1';
-      if (wavField) wavField.style.opacity = activeEngine === 'ltx23' ? '0.55' : '1';
+      if (drivingField) drivingField.style.opacity = isLtxEngine ? '0.55' : '1';
+      if (wavField) wavField.style.opacity = isLtxEngine ? '0.55' : '1';
 
       // Populate Continuity Context Banner for the active shot
       const banner = $<HTMLDivElement>('shot-continuity-banner');
@@ -1613,7 +1621,7 @@ async function init(): Promise<void> {
         }
       }
 
-      setStatus(`First Frame approved! Unloading FLUX and rendering ${activeEngine === 'ltx23' ? 'LTX-2.3 (Joint Audio-Video)' : 'Wan 2.2 MoE'} video with Scene Direction...`);
+      setStatus(`First Frame approved! Unloading FLUX and rendering ${activeEngine === 'ltx25' ? 'LTX-2.5 (Joint Audio-Video)' : activeEngine === 'ltx23' ? 'LTX-2.3 (Joint Audio-Video)' : 'Wan 2.2 MoE'} video with Scene Direction...`);
       const state = await bridge.callTool<StudioState>('approve_and_render_video', {
         project_name: $<HTMLInputElement>('kf-project').value.trim(),
         shot_id: $<HTMLInputElement>('kf-shot').value.trim(),
@@ -1627,7 +1635,7 @@ async function init(): Promise<void> {
         engine: activeEngine,
       });
       await applyState(state, { forceFormSync: true });
-      setStatus(`${activeEngine === 'ltx23' ? 'LTX-2.3' : 'Wan 2.2'} shot rendered and ready for scrubbing in Timeline tab.`);
+      setStatus(`${activeEngine === 'ltx25' ? 'LTX-2.5' : activeEngine === 'ltx23' ? 'LTX-2.3' : 'Wan 2.2'} shot rendered and ready for scrubbing in Timeline tab.`);
     } catch (err) {
       setStatus(`Video render failed: ${(err as Error).message}`);
     } finally {

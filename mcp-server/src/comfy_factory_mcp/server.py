@@ -186,7 +186,7 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         network_volume_id: str | None = None,
         bootstrap_models: bool = True,
         provider: Literal["runpod", "vastai"] | None = None,
-        engine: Literal["wan22", "ltx23"] = "ltx23",
+        engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23",
     ) -> str:
         return json.dumps(
             await svc.factory_up(
@@ -505,12 +505,13 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         use_fast_distill_lora: bool | None = None,
         lora_strength: float | None = None,
         seed: int | None = None,
-        engine: Literal["wan22", "ltx23"] | None = None,
+        engine: Literal["wan22", "ltx23", "ltx25"] | None = None,
         enable_flf2v_guides: bool | None = None,
         start_guide_strength: float = 1.0,
         end_guide_strength: float = 0.80,
         ic_lora_name: str | None = None,
         ic_lora_strength: float = 0.85,
+        load_character_lora: bool = True,
     ) -> CallToolResult:
         res = await svc.approve_and_render_video(
             project_name=project_name,
@@ -528,6 +529,7 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             end_guide_strength=end_guide_strength,
             ic_lora_name=ic_lora_name,
             ic_lora_strength=ic_lora_strength,
+            load_character_lora=load_character_lora,
         )
         state = await svc.get_studio_state(project_name=project_name, shot_id=shot_id)
         state["requested_tab"] = "timeline"
@@ -559,7 +561,7 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         require_keyframe_approval: bool = True,
         use_fast_distill_lora: bool | None = None,
         last_frame_handoff_shot_id: str | None = None,
-        engine: Literal["wan22", "ltx23"] | None = None,
+        engine: Literal["wan22", "ltx23", "ltx25"] | None = None,
         enable_flf2v_guides: bool | None = None,
         start_guide_strength: float = 1.0,
         end_guide_strength: float = 0.80,

@@ -175,7 +175,7 @@ def create_web_studio_app(
         project_name = str(body.get("project_name") or "").strip()
         character = str(body.get("character") or "default").strip()
         video_engine = str(body.get("video_engine") or "ltx23").strip()
-        if video_engine not in ("wan22", "ltx23"):
+        if video_engine not in ("wan22", "ltx23", "ltx25"):
             return JSONResponse({"error": f"Unsupported video_engine: {video_engine}"}, status_code=400)
         ltx_lora = str(body.get("ltx_lora") or body.get("video_lora") or body.get("wan_lora") or "").strip()
         if not project_name:

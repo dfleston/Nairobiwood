@@ -450,7 +450,10 @@ class VastAIProvider:
             "! pgrep -f 'main\\.py --listen|bootstrap_wan22\\.sh' >/dev/null 2>&1; then "
             "nohup bash -c '/opt/bootstrap_wan22.sh > /tmp/bootstrap_wan22.log 2>&1 && "
             "cd /opt/ComfyUI && exec python3 main.py --listen 127.0.0.1 --port 8188 --disable-metadata "
-            "> /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & fi"
+            "> /tmp/comfyui.log 2>&1' >/dev/null 2>&1 & "
+            "elif [ -f /opt/nairobiwood/_bootstrap.sh ] && "
+            "! pgrep -f 'main\\.py --listen|_bootstrap\\.sh' >/dev/null 2>&1; then "
+            "nohup /entrypoint.sh > /tmp/entrypoint.log 2>&1 & fi"
         )
 
     async def provision_pod(

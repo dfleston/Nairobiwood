@@ -50,6 +50,8 @@ class FactorySettings(BaseSettings):
     )
     container_image: str = Field(default="runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04")
     ltx23_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-ltx23:latest")
+    ltx25_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-ltx25:latest")
+    keyframes_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-keyframes:latest")
     comfy_local_port: int = Field(default=8188)
     studio_http_port: int = Field(default=8190)
     director_app_html: Path | None = Field(default=None)

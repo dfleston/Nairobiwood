@@ -304,3 +304,51 @@ async def test_ltx23_shot_math_dev25_and_lean_lora_script(tmp_path: Path) -> Non
     assert "probability: 0.5" in script
     assert "[1024, 1024, 1]" in script
     assert "Qwen" not in script
+    assert "Qwen" not in script
+
+
+async def test_ltx25_render_without_character_lora(tmp_path: Path) -> None:
+    """LTX-2.5 render with load_character_lora=False: 2.5 loaders, no LoRA node, no distilled node."""
+    workflows_dir = Path(__file__).resolve().parents[2] / "workflows"
+    settings = FactorySettings(factory_data_dir=tmp_path / "factory")
+    ensure_data_dirs(settings)
+    # A matching character LoRA exists on disk, but the test must NOT load it.
+    (settings.loras_dir / "leinad").mkdir(parents=True, exist_ok=True)
+    (settings.loras_dir / "leinad" / "leinad_ltx23.safetensors").write_bytes(b"stub")
+
+    tunnel = FakeTunnel(tmp_path)
+    comfy = FakeComfyClient(workflows_dir)
+    director = ShotDirector(settings, comfy, tunnel=tunnel)  # type: ignore[arg-type]
+
+    kf = await director.generate_shot_keyframes(
+        project_name="ltx25_test",
+        shot_id="sh01",
+        character_name="leinad",
+        start_prompt="packed metro car interior",
+    )
+    kf.characters = [CharacterSpec(name="leinad", trigger_word="leinad", mode="lora")]
+    director.save_shot_manifest(director.shot_dir("ltx25_test", "sh01"), kf)
+
+    rendered = await director.approve_and_render_video(
+        project_name="ltx25_test",
+        shot_id="sh01",
+        prompt="packed metro car ambience",
+        duration_sec=5.0,
+        use_fast_distill_lora=False,
+        engine="ltx25",
+        load_character_lora=False,
+    )
+    assert rendered.engine == "ltx25"
+
+    wf = comfy.queued[-1]
+    # LTX-2.5 loaders (transformer + Gemma-4 CLIPLoader type=ltxv)
+    assert wf["1"]["inputs"]["unet_name"] == "ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors"
+    assert wf["4"]["class_type"] == "CLIPLoader"
+    assert wf["4"]["inputs"]["type"] == "ltxv"
+    # No character LoRA loaded -> node 3 bypassed; distilled bypassed in 25-step dev
+    assert "3" not in wf
+    assert "2" not in wf
+    # Stage-1 guider model rewired down to the base transformer
+    assert wf["21"]["inputs"]["model"] == ["1", 0]
+    assert wf["35"]["inputs"]["working_dtype"] == "float32"
+

@@ -17,6 +17,7 @@ EXPECTED_PAIRS = [
     "wan22_post_export",
     "ltx23_video_from_keyframes",
     "ltx23_character_board",
+    "ltx25_video_from_keyframes",
 ]
 
 

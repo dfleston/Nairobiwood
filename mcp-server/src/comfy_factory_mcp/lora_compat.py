@@ -79,7 +79,7 @@ def inspect_lora_architecture(lora_path: Path) -> LoRAArch:
 
 
 def validate_engine_lora_compatibility(
-    video_engine: Literal["wan22", "ltx23"],
+    video_engine: Literal["wan22", "ltx23", "ltx25"],
     lora_path: Path | None,
 ) -> tuple[bool, LoRAArch | Literal["none"], str]:
     """Validate whether a character LoRA is compatible with the selected video generation engine."""
@@ -96,16 +96,18 @@ def validate_engine_lora_compatibility(
             "flux",
             f"Incompatible LoRA '{lora_path.name}': detected FLUX image LoRA, which is used for Keyframes/Repair only and cannot run on the '{video_engine}' video engine.",
         )
-    if video_engine == "ltx23" and arch == "wan22":
+    # LTX-2.3 and LTX-2.5 share the LTX LoRA architecture (most 2.3 LoRAs run on 2.5 unchanged),
+    # so the LTX engines are treated as one family here.
+    if video_engine in ("ltx23", "ltx25") and arch == "wan22":
         return (
             False,
             "wan22",
-            f"Incompatible LoRA '{lora_path.name}': detected Wan 2.2 weights, which cannot run on the 'ltx23' engine. Switch Engine to Wan 2.2 MoE or select an LTX-2.3 LoRA.",
+            f"Incompatible LoRA '{lora_path.name}': detected Wan 2.2 weights, which cannot run on the '{video_engine}' engine. Switch Engine to Wan 2.2 MoE or select an LTX LoRA.",
         )
-    if video_engine == "wan22" and arch == "ltx23":
+    if video_engine == "wan22" and arch in ("ltx23", "ltx25"):
         return (
             False,
             "ltx23",
-            f"Incompatible LoRA '{lora_path.name}': detected LTX-2.3 weights, which cannot run on the 'wan22' engine. Switch Engine to LTX-2.3 (Audio) or select a Wan 2.2 LoRA.",
+            f"Incompatible LoRA '{lora_path.name}': detected LTX weights, which cannot run on the 'wan22' engine. Switch Engine to an LTX engine or select a Wan 2.2 LoRA.",
         )
     return True, arch, ""

@@ -165,7 +165,7 @@ class FactoryService:
                 "factory": cur_status,
             }
 
-        engine_val: Literal["wan22", "ltx23"] = eval_res["resolved_config"]["stage2_video_engine"]["engine"]
+        engine_val: Literal["wan22", "ltx23", "ltx25"] = eval_res["resolved_config"]["stage2_video_engine"]["engine"]
         up_res = await self.factory_up(
             gpu_filter=gpu_filter,
             max_price_hr=max_price_hr,
@@ -246,7 +246,7 @@ class FactoryService:
         network_volume_id: str | None = None,
         bootstrap_models: bool = True,
         provider: Literal["runpod", "vastai"] | None = None,
-        engine: Literal["wan22", "ltx23"] = "ltx23",
+        engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23",
     ) -> dict[str, Any]:
         ssh_pub = self.settings.resolved_ssh_key().with_suffix(".pub")
         if not ssh_pub.exists():
@@ -269,7 +269,12 @@ class FactoryService:
 
         resolved_provider: Literal["runpod", "vastai"] = provider or self.settings.cloud_provider
         vol_id = network_volume_id if network_volume_id is not None else self.settings.runpod_network_volume_id
-        selected_image = self.settings.ltx23_container_image if engine == "ltx23" else self.settings.container_image
+        image_by_engine = {
+            "ltx23": self.settings.ltx23_container_image,
+            "ltx25": self.settings.ltx25_container_image,
+            "wan22": self.settings.container_image,
+        }
+        selected_image = image_by_engine.get(engine, self.settings.container_image)
         cloud = self._get_provider(resolved_provider)
 
         if resolved_provider == "vastai" and hasattr(cloud, "list_instances"):
@@ -712,7 +717,7 @@ class FactoryService:
         require_keyframe_approval: bool = True,
         use_fast_distill_lora: bool | None = None,
         last_frame_handoff_shot_id: str | None = None,
-        engine: Literal["wan22", "ltx23"] | None = None,
+        engine: Literal["wan22", "ltx23", "ltx25"] | None = None,
         enable_flf2v_guides: bool | None = None,
         start_guide_strength: float = 1.0,
         end_guide_strength: float = 0.80,
@@ -920,7 +925,7 @@ class FactoryService:
                     d["spoken_text"] = b_info["spoken_text"]
                 if not d.get("audio_cue") and b_info.get("audio_cue"):
                     d["audio_cue"] = b_info["audio_cue"]
-                if b_info.get("video_engine") in ("wan22", "ltx23"):
+                if b_info.get("video_engine") in ("wan22", "ltx23", "ltx25"):
                     d["engine"] = b_info["video_engine"]
                 return d
 

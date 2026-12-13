@@ -17,7 +17,7 @@ class ActiveFactoryState(BaseModel):
     """Persisted metadata for an active cloud GPU session (mode 0600)."""
 
     provider: Literal["runpod", "vastai"] = "runpod"
-    engine: Literal["wan22", "ltx23"] = "ltx23"
+    engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23"
     pod_id: str
     gpu_name: str
     vram_gb: int
@@ -37,7 +37,7 @@ class CharacterSpec(BaseModel):
     char_id: str = ""
     name: str
     mode: Literal["lora", "kontext_portrait", "description_only"] = "kontext_portrait"
-    video_engine: Literal["wan22", "ltx23"] = "ltx23"
+    video_engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23"
     ltx_lora_path: str | None = None
     trigger_word: str = ""
     flux_trigger_word: str = ""
@@ -131,7 +131,7 @@ class ShotManifest(BaseModel):
     duration_sec: float = 5.0
     fps: float = 24.0
     total_frames: int = 0
-    engine: Literal["wan22", "ltx23"] = "ltx23"
+    engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23"
     keyframes: KeyframeState = Field(default_factory=KeyframeState)
     master_video_path: str | None = None
     preview_video_path: str | None = None

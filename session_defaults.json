@@ -77,6 +77,21 @@
       "flf2v_end_strength": 0.8,
       "optional_ic_lora": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
     },
+    "A1_LTX25": {
+      "mode": "inference",
+      "name": "Hero Dialogue & Joint Audio-Video (LTX-2.5)",
+      "video_engine": "ltx25",
+      "pipeline": "ltx25_video_from_keyframes",
+      "keyframe_pipeline": "wan22_keyframes",
+      "required_lora_stages": [
+        "flux",
+        "ltx23"
+      ],
+      "use_fast_distill_lora": false,
+      "steps": 25,
+      "cfg": 3.0,
+      "enable_flf2v_guides": false
+    },
     "A2_WAN": {
       "mode": "inference",
       "name": "Precision Blocking / Dual Keyframe & DWPose (Wan 2.2 MoE)",

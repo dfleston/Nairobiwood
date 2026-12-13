@@ -1,0 +1,18 @@
+{
+  "role": "video-ltx25",
+  "label": "Video — LTX-2.5 22B Joint Audio-Video",
+  "model_family": "ltx25",
+  "serves_stages": ["video"],
+  "serves_engines": ["ltx25"],
+  "capabilities": ["infer"],
+  "min_vram_gb": 48,
+  "comfy_port": 8188,
+  "comfy_bind": "127.0.0.1",
+  "models_manifest": "infra/roles/video-ltx25/ltx25_models_manifest.json",
+  "model_cache": "/workspace/models",
+  "workflows": ["ltx25_video_from_keyframes"],
+  "launch_flags": ["--disable-metadata", "--reserve-vram", "14"],
+  "healthcheck": "healthcheck.sh",
+  "container_image_env": "LTX25_CONTAINER_IMAGE",
+  "dockerfile": "infra/roles/video-ltx25/Dockerfile"
+}
