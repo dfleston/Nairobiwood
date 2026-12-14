@@ -2,7 +2,7 @@
   "role": "flux3",
   "label": "Keyframes + frame repair (FLUX.3 Image Klein, Qwen3-VL encoder)",
   "model_family": "flux3",
-  "serves_stages": ["keyframes", "repair"],
+  "serves_stages": ["keyframes", "repair", "character_sheet"],
   "serves_engines": [],
   "capabilities": ["infer"],
   "min_vram_gb": 24,
@@ -12,7 +12,7 @@
   "model_cache": "/workspace/models",
   "model_staging": "/mnt/nvme/models",
   "staging_mode": "copy",
-  "workflows": ["flux3_keyframes", "flux3_frame_repair"],
+  "workflows": ["flux3_keyframes", "flux3_frame_repair", "flux3_character_sheet"],
   "node_packs": [
     "ComfyUI-KJNodes",
     "ComfyUI-VideoHelperSuite",

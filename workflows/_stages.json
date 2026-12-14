@@ -55,6 +55,19 @@
       "notes": "Keeps the identical Florence-2 + SAM 2.1 mask front-end and swaps the diffusion core to FLUX.3. NON-DEFAULT until a live render validates it. Authored against the verified contract in flux3_ground_truth.md; note that ImageCompositeMasked - not the denoise value - is what scopes the edit, because FLUX.3 Klein is an edit model at cfg 1.0 rather than a denoiser."
     },
     {
+      "id": "flux3-character-sheet",
+      "label": "Character sheet (FLUX.3 Image Klein multi-reference)",
+      "stage": "character_sheet",
+      "role": "flux3",
+      "workflow": "flux3_character_sheet",
+      "engines": [],
+      "default": true,
+      "node_packs_required": [],
+      "outputs": ["characters/<char_id>/character_sheet.png"],
+      "models_missing_acknowledged": [],
+      "notes": "One canonical sheet per character: the identity anchor the keyframe stage and the reviewer both read. Multi-reference through ReferenceMultiLatent (the orchestrator appends images.imageN up to the model's cap of 10) on a 1536x864 canvas - three full-height 512-wide panels plus a head inset. The layout is a parameter, expressed in prose by default: the CreateBoundingBoxes/Flux3LayoutPrompt pair is experimental and the bbox coordinate units are unconfirmed (flux3_ground_truth.md section 4/7), so boxes are an opt-in the compiler can emit but no node consumes yet. `node_packs_required` is empty because the graph is entirely core ComfyUI. NON-DEFAULT in spirit until a live render validates it, but it is the only character_sheet entry, so it is the kind's default."
+    },
+    {
       "id": "video-ltx25",
       "default": true,
       "label": "Video - LTX-2.5 22B joint audio-video, two-stage",

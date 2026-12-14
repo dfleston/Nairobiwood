@@ -177,6 +177,17 @@ If boxes are ever switched on, note that `<obj_N>` cites a box and that is a *di
 from reference images. Reference images are addressed positionally through the PUP's request text;
 `<ref_image_N>` is not a thing in the graph — that was the brief.
 
+**As built** (§9 covers the graph): `character_sheet.py` compiles the prompt and the layout,
+`character_folder.py` finds the references, and `ShotDirector.build_character_sheet` wires and renders
+it. Two implementation notes that follow from the decisions above:
+
+- The graph ships **one** reference slot. `ReferenceMultiLatent.images` is an Autogrow, so the
+  orchestrator appends a `LoadImage` node and the matching `images.imageN` link per extra reference.
+  A fixed block in the template would mean dropping nodes *and* their links on every run, and a
+  dangling link fails the whole prompt.
+- References are ordered **face, body, outfit, prop** by the compiler, whatever order the folder or
+  the sidecar lists them in, so the identity anchor is always the reference the graph wires first.
+
 ## 9. The rewritten graphs
 
 Both pipelines are now authored against §3. They validate structurally: every node-map pointer
@@ -200,8 +211,14 @@ unchanged from the FLUX.1 repair; the diffusion core (8–20) is the same FLUX.3
 as its reference. `ImageCompositeMasked` (21) scopes the change spatially — **not** the denoise value,
 because FLUX.3 Klein is an edit model at cfg 1.0 rather than a denoiser.
 
-Two deliberate omissions, recorded as open items rather than silent gaps: **PUP** (§6) and **layout
-boxes** (§7.2–7.3).
+**`flux3_character_sheet_pipeline.json`** — 16 nodes, also **no custom node packs**. The same loaders
+(1–3) and the same shift chain (23–25), with node 22's `ReferenceMultiLatent` fed by a reference block
+the orchestrator grows per run (10, then 11+). It is the only graph in the portfolio whose reference
+count varies, which is why it is the only one that adds nodes at runtime.
+
+Three deliberate omissions, recorded as open items rather than silent gaps: **PUP** (§6) and **layout
+boxes** (§7.2–7.3), plus the character sheet's **box payload** — `character_sheet.compile_sheet_boxes`
+computes it correctly and tests it, but no node consumes it.
 
 Two silent-failure modes the graphs are shaped around, and which the tests pin: `ReferenceMultiLatent`
 ignores references when no VAE is connected, and omitting `ModelSamplingFlux` produces a wrong timestep

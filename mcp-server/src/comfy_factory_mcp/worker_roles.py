@@ -22,7 +22,7 @@ DEFAULT_ROLES_DIR = REPO_ROOT / "infra" / "roles"
 
 KEYFRAMES_ROLE = "keyframes"
 
-VALID_STAGES = frozenset({"keyframes", "video", "repair", "continue", "post"})
+VALID_STAGES = frozenset({"keyframes", "video", "repair", "continue", "post", "character_sheet"})
 VALID_ENGINES = frozenset({"wan22", "ltx23", "ltx25"})
 VALID_MODEL_FAMILIES = frozenset({"flux", "flux3", "wan22", "ltx23", "ltx25", "aux"})
 VALID_CAPABILITIES = frozenset({"infer", "train"})

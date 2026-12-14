@@ -1,0 +1,56 @@
+{
+  "character_ref_image": {
+    "node_id": "10",
+    "input_key": "image",
+    "type": "string",
+    "description": "Reference 0 (the identity anchor). The orchestrator appends nodes 11+ and the matching images.imageN links for any further references."
+  },
+  "sheet_prompt": {
+    "node_id": "20",
+    "input_key": "text",
+    "type": "string",
+    "description": "The compiled sheet prompt: panel layout plus one explicit role per reference"
+  },
+  "negative_prompt": {
+    "node_id": "21",
+    "input_key": "text",
+    "type": "string",
+    "description": "Negative caption (unused at cfg 1.0)"
+  },
+  "width": {
+    "node_id": "26",
+    "input_key": "width",
+    "type": "integer",
+    "description": "Canvas width (divisible by 32); the orchestrator also sets node 25 via raw overrides"
+  },
+  "height": {
+    "node_id": "26",
+    "input_key": "height",
+    "type": "integer",
+    "description": "Canvas height (divisible by 32); the orchestrator also sets node 25 via raw overrides"
+  },
+  "seed": {
+    "node_id": "28",
+    "input_key": "seed",
+    "type": "integer",
+    "description": "Sheet seed"
+  },
+  "steps": {
+    "node_id": "28",
+    "input_key": "steps",
+    "type": "integer",
+    "description": "Sampler steps (16 is the FLUX.3 Klein schedule)"
+  },
+  "cfg": {
+    "node_id": "28",
+    "input_key": "cfg",
+    "type": "float",
+    "description": "CFG (1.0 - 'guidance none' for the distilled model)"
+  },
+  "output_prefix": {
+    "node_id": "30",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Output filename prefix for the sheet"
+  }
+}

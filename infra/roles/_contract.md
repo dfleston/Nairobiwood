@@ -85,14 +85,20 @@ engine to the worker that serves it, and the `keyframes` role serves the keyfram
 | Role | Model family | Stages | Engines | Image env |
 |---|---|---|---|---|
 | `keyframes` | flux | keyframes, **repair** | — | `KEYFRAMES_CONTAINER_IMAGE` |
+| `flux3` | flux3 | keyframes, repair, **character_sheet** | — | `FLUX3_CONTAINER_IMAGE` |
 | `video-ltx23` | ltx23 | video | ltx23 | `LTX23_CONTAINER_IMAGE` |
 | `video-wan22` | wan22 | video, continue | wan22 | `CONTAINER_IMAGE` |
 | `video-ltx25` | ltx25 | video | ltx25 | `LTX25_CONTAINER_IMAGE` |
 | `post` | **aux** | post | — | `POST_CONTAINER_IMAGE` |
 
-`VALID_STAGES` is `keyframes \| video \| repair \| continue \| post`; `VALID_MODEL_FAMILIES` adds
-`flux3` (the FLUX.3 role) and `aux` (model-agnostic stages). `post` needs only ~16 GB VRAM, so the
-finishing stage runs on a cheap pod.
+`VALID_STAGES` is `keyframes \| video \| repair \| continue \| post \| character_sheet`;
+`VALID_MODEL_FAMILIES` adds `flux3` (the FLUX.3 role) and `aux` (model-agnostic stages). `post` needs
+only ~16 GB VRAM, so the finishing stage runs on a cheap pod.
+
+`character_sheet` is a *pre-production* stage rather than part of the render chain: it builds one
+canonical reference sheet per character, which the keyframe stage is then held against. It is the only
+stage the `flux3` role owns alone, so it is also why `flux3` shows up as a required role for a project
+even when the FLUX.1 keyframe implementation is the default.
 
 The **stage registry** (`workflows/_stages.json`) joins each runnable pipeline to its owning role and
 is checked by `mcp-server/tests/test_workflow_dependencies.py`, which asserts that every model a

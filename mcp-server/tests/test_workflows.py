@@ -20,6 +20,7 @@ EXPECTED_PAIRS = [
     "ltx25_video_from_keyframes",
     "flux3_keyframes",
     "flux3_frame_repair",
+    "flux3_character_sheet",
 ]
 
 

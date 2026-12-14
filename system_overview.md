@@ -158,7 +158,8 @@ Registered in `server.py` (LLM-visible unless marked *app-only*):
 | `start_lora_training` | Upload refs, launch detached FLUX / Wan 2.2 / LTX-2.3 training |
 | `get_job_status` | Poll training; Pull-and-Purge artifacts when done |
 | `import_or_init_story_bible` | Ingest Story JSON / StudioMode `project.json` → stage storyboard |
-| `generate_character_portrait` | Master Portrait via FLUX.1-dev (+ optional LoRA) |
+| `generate_character_portrait` | Master Portrait via FLUX.1-dev (+ optional LoRA) — legacy; superseded by `build_character_sheet` |
+| `build_character_sheet` | FLUX.3 multi-reference character sheet; `dry_run=True` compiles the plan with no pod |
 | `generate_scene_keyframes` | First frames for all shots in a scene/story |
 | `generate_shot_keyframes` | FLUX Start (and Kontext End) keyframes for review |
 | `regenerate_shot_keyframe` | Re-roll / Kontext edit / mask inpaint a keyframe |

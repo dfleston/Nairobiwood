@@ -1075,6 +1075,11 @@ class FactoryService:
         res = await self._director().generate_character_portrait(**kwargs)
         return {"status": "portrait_ready", **res}
 
+    async def build_character_sheet(self, **kwargs: Any) -> dict[str, Any]:
+        """Compile and (unless ``dry_run``) render a character's FLUX.3 reference sheet."""
+        touch_session_activity(self.settings)
+        return await self._director().build_character_sheet(**kwargs)
+
     async def import_or_init_story_bible(
         self,
         *,

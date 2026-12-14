@@ -455,6 +455,47 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         )
 
     @mcp.tool(
+        name="build_character_sheet",
+        title="Build Character Sheet",
+        description=(
+            "Compile and render a character's reference sheet with FLUX.3 Image Klein "
+            "(multi-reference). Call with dry_run=True first: it returns the compiled prompt and the "
+            "role of each reference image without touching a pod."
+        ),
+        meta=INLINE_META,
+    )
+    async def build_character_sheet(
+        project_name: str,
+        char_id: str,
+        layout: str = "standard",
+        seed: int = 42,
+        dry_run: bool = False,
+        extra_notes: str = "",
+    ) -> CallToolResult:
+        res = await svc.build_character_sheet(
+            project_name=project_name,
+            char_id=char_id,
+            layout=layout,
+            seed=seed,
+            dry_run=dry_run,
+            extra_notes=extra_notes,
+        )
+        state = await svc.get_studio_state(project_name=project_name)
+        state["requested_tab"] = "keyframes"
+        state["last_action"] = res
+        if dry_run:
+            return _tool_result(
+                f"Planned a '{res['layout']['name']}' sheet for '{char_id}' "
+                f"({res['width']}x{res['height']}, {res['reference_count']} reference(s)) - "
+                "nothing was rendered.",
+                state,
+            )
+        return _tool_result(
+            f"Character sheet ready for '{char_id}' at {res['character_sheet_path']}.",
+            state,
+        )
+
+    @mcp.tool(
         name="generate_scene_keyframes",
         title="Generate Scene First Frames",
         description="Generate first frames (start_frame) for all shots in a scene (or whole storyboard) under Director supervision.",

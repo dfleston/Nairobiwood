@@ -13,6 +13,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
+from comfy_factory_mcp.character_folder import scan_character_folder
+from comfy_factory_mcp.character_sheet import plan_character_sheet
 from comfy_factory_mcp.comfy_client import ComfyUIClient
 from comfy_factory_mcp.config import FactorySettings, resolve_safe_path
 from comfy_factory_mcp.lora_compat import inspect_lora_architecture, validate_engine_lora_compatibility
@@ -929,6 +931,185 @@ class ShotDirector:
             "master_portrait_path": str(master_local),
             "prompt": portrait_prompt,
         }
+
+    @staticmethod
+    def _wire_sheet_references(patched: dict[str, Any], uploaded: list[str]) -> None:
+        """Attach every uploaded reference to ``ReferenceMultiLatent``'s Autogrow.
+
+        The template carries a single ``LoadImage`` (node 10) wired as ``images.image0``. References
+        beyond the first are appended as new ``LoadImage`` nodes with the matching ``images.imageN``
+        link, which is what an Autogrow expects. A fixed block in the template would mean dropping
+        nodes *and* their links on every run, and a dangling link fails the whole prompt.
+
+        The reference node is found by class rather than by id, so renumbering the graph cannot
+        silently wire the references into the wrong node.
+        """
+        ref_node = next(
+            (
+                node_id
+                for node_id, node in patched.items()
+                if node.get("class_type") == "ReferenceMultiLatent"
+            ),
+            None,
+        )
+        if ref_node is None:
+            raise KeyError(
+                "The character-sheet graph has no ReferenceMultiLatent node, so references cannot "
+                "be attached. Re-check workflows/flux3_character_sheet_pipeline.json."
+            )
+        if not uploaded:
+            raise ValueError("A character sheet needs at least one reference image.")
+
+        for index, name in enumerate(uploaded):
+            node_id = str(10 + index)
+            if index == 0:
+                patched[node_id]["inputs"]["image"] = name
+            else:
+                patched[node_id] = {
+                    "class_type": "LoadImage",
+                    "inputs": {"image": name},
+                    "_meta": {
+                        "title": f"[{node_id}] Reference {index}",
+                        "description": "Appended by ShotDirector for an extra reference image.",
+                    },
+                }
+            patched[ref_node]["inputs"][f"images.image{index}"] = [node_id, 0]
+
+    def _character_bible_text(self, project_name: str, char_id: str) -> dict[str, str]:
+        """Read a character's display name, appearance and wardrobe from the project bible.
+
+        Returns empty strings when there is no bible or no matching character, because a sheet built
+        purely from a folder's images is legitimate.
+        """
+        bible_path = self.project_dir(project_name) / "project.json"
+        if not bible_path.exists():
+            return {}
+        try:
+            bible = json.loads(bible_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        for char in bible.get("assets", {}).get("characters", []):
+            if char.get("id") == char_id or str(char.get("name", "")).lower() == char_id.lower():
+                appearance = str(char.get("appearance") or "")
+                return {
+                    "char_id": str(char.get("id") or char_id),
+                    "name": str(char.get("name") or ""),
+                    "appearance": appearance,
+                    "wardrobe": str(char.get("default_wardrobe") or appearance),
+                }
+        return {}
+
+    async def build_character_sheet(
+        self,
+        *,
+        project_name: str,
+        char_id: str,
+        layout: str = "standard",
+        seed: int = 42,
+        dry_run: bool = False,
+        extra_notes: str = "",
+        sheet_stage_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Build (or preview) a character sheet with FLUX.3 Image Klein.
+
+        The references come from ``characters/<char_id>/`` - either an explicit list in the folder's
+        ``character.json`` sidecar or the ``face/``, ``body/`` and ``outfits/`` convention - and the
+        identity text from the sidecar or the project bible. ``dry_run`` returns the compiled plan
+        without touching a pod, which is the cheap way to check the prompt and the reference roles.
+        """
+        char_dir = self.project_dir(project_name) / "characters" / char_id
+        folder = scan_character_folder(char_dir, char_id=char_id)
+        bible_text = self._character_bible_text(project_name, char_id)
+
+        plan = plan_character_sheet(
+            project_name=project_name,
+            char_id=folder.char_id,
+            character_name=folder.name or bible_text.get("name", "") or char_id,
+            references=folder.references,
+            appearance=folder.appearance or bible_text.get("appearance", ""),
+            wardrobe=folder.wardrobe or bible_text.get("wardrobe", ""),
+            extra_notes=extra_notes,
+            layout=layout,
+        )
+        warnings = [*folder.warnings, *plan.warnings]
+
+        if dry_run:
+            return {"status": "character_sheet_planned", **plan.to_dict(), "warnings": warnings}
+
+        if not plan.references:
+            raise FileNotFoundError(
+                f"No reference images for '{char_id}' under {char_dir}. The FLUX.3 sheet graph is "
+                "reference-driven, so it needs at least one: add face/ (and ideally body/ and "
+                "outfits/) images, or write a character.json sidecar listing them."
+            )
+
+        workflow_stem = self.stage_workflow("character_sheet", stage_id=sheet_stage_id)
+        comfy = self.comfy_for(workflow_stem)
+        tunnel = self.tunnel_for(workflow_stem)
+        scratch_tag = f"cs_{project_name}_{char_id}_{uuid.uuid4().hex[:6]}"
+        remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
+        sheet_local = char_dir / "character_sheet.png"
+
+        try:
+            uploaded = [
+                await comfy.upload_image(ref.path, subfolder=f"scratch/{scratch_tag}")
+                for ref in plan.references
+            ]
+            workflow, node_map = comfy.load_workflow_and_map(workflow_stem)
+            patched = comfy.patch_workflow(
+                workflow,
+                node_map,
+                {
+                    "character_ref_image": uploaded[0],
+                    "sheet_prompt": plan.prompt,
+                    "negative_prompt": plan.negative_prompt,
+                    "width": plan.width,
+                    "height": plan.height,
+                    "seed": seed,
+                    "steps": 16,
+                    "cfg": 1.0,
+                    "output_prefix": f"scratch/{scratch_tag}/character_sheet",
+                },
+                # ModelSamplingFlux derives the timestep shift from the canvas and is a raw node
+                # rather than a semantic param, so its size is set alongside node 26's.
+                raw_overrides={("25", "width"): plan.width, ("25", "height"): plan.height},
+            )
+            self._wire_sheet_references(patched, uploaded)
+            await comfy.queue_and_wait(patched)
+            await comfy.free_vram()
+            await tunnel.rsync_download(f"{remote_renders}/character_sheet*.png", sheet_local)
+        finally:
+            await tunnel.purge_remote(remote_renders)
+
+        self._record_character_sheet(project_name, folder.char_id, sheet_local)
+
+        return {
+            "status": "character_sheet_ready",
+            **plan.to_dict(),
+            "seed": seed,
+            "character_sheet_path": str(sheet_local),
+            "warnings": warnings,
+        }
+
+    def _record_character_sheet(self, project_name: str, char_id: str, sheet_local: Path) -> None:
+        """Point the project bible at the new sheet, so the Studio and later stages can find it."""
+        bible_path = self.project_dir(project_name) / "project.json"
+        if not bible_path.exists():
+            return
+        try:
+            bible = json.loads(bible_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        changed = False
+        for char in bible.get("assets", {}).get("characters", []):
+            if char.get("id") == char_id:
+                char.setdefault("casting", {})["character_sheet_path"] = str(sheet_local)
+                changed = True
+        if not changed:
+            return
+        from comfy_factory_mcp.studio_bible import stage_bible_into_comfy_project
+
+        stage_bible_into_comfy_project(bible, project_name, self.settings)
 
     async def generate_shot_keyframes(
         self,

@@ -1,0 +1,191 @@
+{
+  "900": {
+    "class_type": "MarkdownNote",
+    "inputs": {
+      "text": "### FLUX.3 Image Klein Character Sheet (multi-reference, prose layout)\n**Purpose:** One canonical sheet per character - the identity anchor the keyframe stage and the reviewer both read.\n\n**Authored against `flux3_ground_truth.md` (verified from ComfyUI's source), not the architecture brief.**\n\n- **Reference block is a single slot on purpose.** Node 10 is the only `LoadImage` wired (`images.image0`). `ReferenceMultiLatent.images` is an Autogrow, so the orchestrator appends nodes 11, 12, ... and the matching `images.imageN` links for however many references the character actually has - up to 10, which is the *model's* cap. A fixed block would mean dropping nodes and their links on every run.\n- **Layout is prose, not boxes.** `CreateBoundingBoxes`/`Flux3LayoutPrompt` are experimental and the bbox coordinate units are unconfirmed (`flux3_ground_truth.md` §4/§7), so the panel layout is described in words. `character_sheet.py` can emit a box payload for the opt-in path, but nothing here consumes it yet.\n- **Per-reference role discipline.** `character_sheet.py` gives each reference an explicit role (face / body / outfit) in the prompt, so the model does not blend a face from one reference with proportions from another.\n- **Nodes 23-25** are FLUX.3's alpha-derived timestep shift, which is required - see the keyframe graph.\n- **Node 26 (`EmptyFlux2LatentImage`)** is 128-channel; `ModelSamplingFlux` (25) must carry the same width/height as the canvas.\n- **The prompt upsampler is deliberately NOT wired** (ground truth §6): the compiler writes a structured, fully-specified sheet prompt instead, which is the part PUP would otherwise have to invent.\n- **Runtime overrides (orchestrator):** `ShotDirector.build_character_sheet` uploads the references, appends the extra reference nodes, and sets the prompt, canvas, seed and output prefix."
+    },
+    "_meta": {
+      "title": "READ FIRST - FLUX.3 character sheet (verified graph)",
+      "description": "Multi-reference character sheet on a 1536x864 canvas, prose panel layout."
+    }
+  },
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "flux3-image-klein-int8-convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "[1] FLUX.3 Image Klein Diffusion Model (int8 ConvRot)",
+      "description": "The same checkpoint the keyframe graph uses."
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_4b_int8_convrot.safetensors",
+      "type": "flux3",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "[2] Qwen3-VL-4B Text/Vision Encoder (type: flux3)",
+      "description": "FLUX.3's single encoder, replacing FLUX.1's dual CLIP-L + T5-XXL."
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    },
+    "_meta": {
+      "title": "[3] FLUX.3 VAE (Flux.2 VAE)",
+      "description": "Required by ReferenceMultiLatent: references are silently ignored when no VAE is connected."
+    }
+  },
+  "10": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "scratch/character_ref_0.png"
+    },
+    "_meta": {
+      "title": "[10] Reference 0 - the identity anchor (face)",
+      "description": "The only wired reference in the template. The orchestrator appends nodes 11+ for the remaining references."
+    }
+  },
+  "20": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "A character reference sheet on a plain neutral grey background."
+    },
+    "_meta": {
+      "title": "[20] Sheet Prompt (compiled by character_sheet.py)",
+      "description": "Panel layout plus one explicit role per reference image."
+    }
+  },
+  "21": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "mismatched identity between panels, different person per panel, text, watermark, cluttered background, cropped head, extra limbs"
+    },
+    "_meta": {
+      "title": "[21] Negative Prompt (unused at cfg 1)",
+      "description": "Wired for completeness; the distilled model runs at cfg 1.0."
+    }
+  },
+  "22": {
+    "class_type": "ReferenceMultiLatent",
+    "inputs": {
+      "positive": ["20", 0],
+      "negative": ["21", 0],
+      "vae": ["3", 0],
+      "resolution": "resize",
+      "resolution.megapixels": 1.0,
+      "images.image0": ["10", 0]
+    },
+    "_meta": {
+      "title": "[22] Sheet References (ReferenceMultiLatent)",
+      "description": "Encodes every reference and appends their latents to both conditionings. The orchestrator adds images.image1..N."
+    }
+  },
+  "23": {
+    "class_type": "PrimitiveFloat",
+    "inputs": {
+      "value": 16.0
+    },
+    "_meta": {
+      "title": "[23] alpha (16.0)",
+      "description": "FLUX.3's timestep-shift parameter."
+    }
+  },
+  "24": {
+    "class_type": "ComfyMathExpression",
+    "inputs": {
+      "expression": "log(a)",
+      "values.a": ["23", 0]
+    },
+    "_meta": {
+      "title": "[24] mu = ln(alpha)",
+      "description": "16.0 -> 2.77259."
+    }
+  },
+  "25": {
+    "class_type": "ModelSamplingFlux",
+    "inputs": {
+      "model": ["1", 0],
+      "max_shift": ["24", 0],
+      "base_shift": ["24", 0],
+      "width": 1536,
+      "height": 864
+    },
+    "_meta": {
+      "title": "[25] Timestep Shift (from alpha)",
+      "description": "Required; the node's own defaults are not the FLUX.3 setting. width/height must track node 26."
+    }
+  },
+  "26": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": 1536,
+      "height": 864,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "[26] Sheet Canvas Latent (128-channel Flux 2/3)",
+      "description": "1536x864: three full-height 512-wide panels plus a head inset in the upper right. Both dimensions are divisible by 32."
+    }
+  },
+  "27": {
+    "class_type": "RepeatLatentBatch",
+    "inputs": {
+      "samples": ["26", 0],
+      "amount": 1
+    },
+    "_meta": {
+      "title": "[27] Batch the Latent",
+      "description": "Batch size 1."
+    }
+  },
+  "28": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["25", 0],
+      "positive": ["22", 0],
+      "negative": ["22", 1],
+      "latent_image": ["27", 0],
+      "seed": 42,
+      "steps": 16,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "[28] Sample the Sheet (16 steps, cfg 1)",
+      "description": "The distilled model's schedule."
+    }
+  },
+  "29": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["28", 0],
+      "vae": ["3", 0]
+    },
+    "_meta": {
+      "title": "[29] Decode the Sheet",
+      "description": "The finished sheet."
+    }
+  },
+  "30": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["29", 0],
+      "filename_prefix": "scratch/flux3_character_sheet/character_sheet"
+    },
+    "_meta": {
+      "title": "[30] Save the Sheet",
+      "description": "ShotDirector downloads this as characters/<char_id>/character_sheet.png."
+    }
+  }
+}

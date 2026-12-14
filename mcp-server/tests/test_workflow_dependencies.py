@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from comfy_factory_mcp.worker_roles import VALID_NODE_PACKS, load_all_roles
+from comfy_factory_mcp.worker_roles import VALID_NODE_PACKS, VALID_STAGES, load_all_roles
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / "workflows"
@@ -133,7 +133,7 @@ def test_stage_node_packs_are_provided_by_the_owning_role() -> None:
 
 
 def test_registry_entries_are_well_formed() -> None:
-    valid_stages = {"keyframes", "video", "repair", "continue", "post"}
+    valid_stages = set(VALID_STAGES)
     valid_engines = {"wan22", "ltx23", "ltx25"}
     for stage in _stages():
         ident = stage["id"]

@@ -21,6 +21,7 @@ from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs
 from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet
 from comfy_factory_mcp.service import FactoryService
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
+from comfy_factory_mcp.worker_roles import load_stages
 
 
 def _pod(role: str, engine: str = "ltx25", pod_id: str = "pod_1") -> ActiveFactoryState:
@@ -359,12 +360,10 @@ async def test_fleet_status_covers_every_stage_and_reports_gaps(tmp_path: Path) 
     assert empty["fleet_size"] == 0
     assert empty["missing_roles"] == empty["required_roles"]
     # Every registry stage kind is represented, and every role is listed whether up or not.
+    # Derived from the registry rather than hard-coded, so adding a stage kind cannot leave this
+    # assertion silently checking a stale list.
     assert {row["stage"] for row in empty["stages"]} == {
-        "keyframes",
-        "repair",
-        "video",
-        "continue",
-        "post",
+        spec.stage for spec in load_stages().values()
     }
     assert {row["role"] for row in empty["roles"]} >= {"keyframes", "post", "video-ltx23", "video-wan22"}
 
@@ -377,8 +376,11 @@ async def test_fleet_status_covers_every_stage_and_reports_gaps(tmp_path: Path) 
     assert status["active"] is True
     assert status["fleet_size"] == 2
     assert set(status["active_roles"]) == {"keyframes", "post"}
-    # keyframes + post are up, so the video and continue roles are what still needs a factory_up.
-    assert set(status["missing_roles"]) == {"video-ltx25", "video-wan22"}
+    # Whatever is up, the gap is exactly the required roles that are not - including `flux3`, which
+    # owns the character-sheet stage as well as the FLUX.3 keyframes/repair alternates.
+    assert set(status["missing_roles"]) == set(status["required_roles"]) - {"keyframes", "post"}
+    assert "video-ltx25" in status["missing_roles"]
+    assert "video-wan22" in status["missing_roles"]
     # A stage row reflects its owner's pod state.
     keyframes_row = next(row for row in status["stages"] if row["stage"] == "keyframes" and row["is_default"])
     assert keyframes_row["pod_active"] is True

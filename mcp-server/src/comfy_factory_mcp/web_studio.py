@@ -113,6 +113,9 @@ def create_web_studio_app(
             "generate_character_portrait": lambda p: _with_studio_state(
                 svc.generate_character_portrait(**p), p.get("project_name"), None, "keyframes"
             ),
+            "build_character_sheet": lambda p: _with_studio_state(
+                svc.build_character_sheet(**p), p.get("project_name"), None, "keyframes"
+            ),
             "generate_scene_keyframes": lambda p: _with_studio_state(
                 svc.generate_scene_keyframes(**p), p.get("project_name"), None, "keyframes"
             ),

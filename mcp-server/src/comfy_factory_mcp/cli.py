@@ -65,6 +65,19 @@ async def _cmd_init(args: argparse.Namespace) -> None:
     print(json.dumps(result, indent=2))
 
 
+async def _cmd_character_sheet(args: argparse.Namespace) -> None:
+    svc = FactoryService(FactorySettings())
+    result = await svc.build_character_sheet(
+        project_name=args.project,
+        char_id=args.char_id,
+        layout=args.layout,
+        seed=args.seed,
+        dry_run=args.dry_run,
+        extra_notes=args.notes or "",
+    )
+    print(json.dumps(result, indent=2))
+
+
 async def _cmd_prep_videos(args: argparse.Namespace) -> None:
     svc = FactoryService(FactorySettings())
     result = await svc.prepare_training_videos(
@@ -136,6 +149,21 @@ def main() -> None:
     )
     p_prep.add_argument("--write-aitoolkit-config", action="store_true")
 
+    p_sheet = sub.add_parser(
+        "character-sheet",
+        help="Compile and render a character's reference sheet (FLUX.3 Image Klein, multi-reference)",
+    )
+    p_sheet.add_argument("--project", required=True, help="Project name (outputs/<project>/)")
+    p_sheet.add_argument("--char-id", required=True, help="Character id (characters/<char_id>/)")
+    p_sheet.add_argument("--layout", default="standard", choices=["standard", "headshot"])
+    p_sheet.add_argument("--seed", type=int, default=42)
+    p_sheet.add_argument("--notes", default=None, help="Extra prompt guidance appended to the sheet caption")
+    p_sheet.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Compile the prompt and plan and print it, without touching a pod",
+    )
+
     args = parser.parse_args()
     if args.command == "up":
         asyncio.run(_cmd_up(args))
@@ -153,6 +181,8 @@ def main() -> None:
         asyncio.run(_cmd_init(args))
     elif args.command == "prep-videos":
         asyncio.run(_cmd_prep_videos(args))
+    elif args.command == "character-sheet":
+        asyncio.run(_cmd_character_sheet(args))
     elif args.command == "studio":
         settings = FactorySettings()
         uvicorn.run(

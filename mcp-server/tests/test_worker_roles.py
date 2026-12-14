@@ -92,6 +92,7 @@ def test_stage_registry_resolves_the_engine_agnostic_stages() -> None:
     assert wr.resolve_workflow("repair") == "flux_frame_repair"
     assert wr.resolve_workflow("continue") == "wan22_frame_continue"
     assert wr.resolve_workflow("post") == "post_export"
+    assert wr.resolve_workflow("character_sheet") == "flux3_character_sheet"
 
 
 def test_stage_registry_rejects_unknown_and_ambiguous() -> None:
@@ -124,13 +125,13 @@ def test_flux3_alternates_are_registered_but_not_default() -> None:
     assert wr.resolve_workflow("repair") == "flux_frame_repair"
 
 
-def test_flux3_role_serves_both_flux3_workflows() -> None:
+def test_flux3_role_serves_every_flux3_workflow() -> None:
     """The flux3 role must own exactly the pipelines its registry entries name."""
     role = wr.load_all_roles()["flux3"]
     assert role.model_family == "flux3"
-    assert set(role.serves_stages) == {"keyframes", "repair"}
+    assert set(role.serves_stages) == {"keyframes", "repair", "character_sheet"}
     assert role.serves_engines == ()
-    assert set(role.workflows) == {"flux3_keyframes", "flux3_frame_repair"}
+    assert set(role.workflows) == {"flux3_keyframes", "flux3_frame_repair", "flux3_character_sheet"}
     # The mask front-end is unchanged, so the same node packs are needed.
     assert {"ComfyUI-Florence2", "ComfyUI-SAM2"} <= set(role.node_packs)
 
