@@ -57,6 +57,12 @@ class FactorySettings(BaseSettings):
     # Render each shot this much longer than the duration the bible specifies, so the editor trims
     # down to the exact beat instead of re-rendering. Applied to the video render step only.
     shot_length_buffer_sec: float = Field(default=2.0)
+    # Prompt enhancement (bible beat -> model-ready caption). OFF by default so a run without an
+    # enhancer behaves exactly as before; enable per factory_up and choose where it runs.
+    prompt_enhance: bool = Field(default=False)
+    prompt_enhance_backend: Literal["openrouter", "pod"] = Field(default="openrouter")
+    openrouter_api_key: str = Field(default="")
+    openrouter_model: str = Field(default="google/gemini-flash-latest")
     director_app_html: Path | None = Field(default=None)
 
     def resolved_data_dir(self) -> Path:

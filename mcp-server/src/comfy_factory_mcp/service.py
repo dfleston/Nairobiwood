@@ -240,6 +240,8 @@ class FactoryService:
             "comfy_url": f"http://127.0.0.1:{state.local_comfy_port}",
             "network_volume_id": state.network_volume_id,
             "paused": state.paused,
+            "prompt_enhance": state.prompt_enhance,
+            "prompt_enhance_backend": state.prompt_enhance_backend,
         }
 
     async def factory_up(
@@ -250,6 +252,8 @@ class FactoryService:
         bootstrap_models: bool = True,
         provider: Literal["runpod", "vastai"] | None = None,
         engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23",
+        prompt_enhance: bool = False,
+        prompt_enhance_backend: Literal["openrouter", "pod"] = "openrouter",
     ) -> dict[str, Any]:
         ssh_pub = self.settings.resolved_ssh_key().with_suffix(".pub")
         if not ssh_pub.exists():
@@ -337,6 +341,8 @@ class FactoryService:
                 tunnel_pid=None,
                 network_volume_id=(vol_id or None) if resolved_provider == "runpod" else None,
                 datacenter_id=(self.settings.runpod_datacenter_id or None) if resolved_provider == "runpod" else None,
+                prompt_enhance=prompt_enhance,
+                prompt_enhance_backend=prompt_enhance_backend,
             )
             save_active_factory_state(state, self.settings)
 

@@ -30,6 +30,10 @@ class ActiveFactoryState(BaseModel):
     datacenter_id: str | None = None
     paused: bool = False
     started_at: str = Field(default_factory=utc_now_iso)
+    # Prompt enhancement for this session (recorded at factory_up so every later render knows the
+    # mode without re-specifying it). Default OFF: no enhancer, no external calls.
+    prompt_enhance: bool = False
+    prompt_enhance_backend: Literal["openrouter", "pod"] = "openrouter"
 
 
 class CharacterSpec(BaseModel):

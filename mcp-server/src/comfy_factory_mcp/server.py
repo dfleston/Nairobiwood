@@ -178,7 +178,12 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
 
     @mcp.tool(
         name="factory_up",
-        description="Provision a RunPod or Vast.ai GPU instance (>=48GB VRAM, SSH-only), bootstrap ComfyUI over SSH, and start localhost:8188 tunnel.",
+        description=(
+            "Provision a RunPod or Vast.ai GPU instance (>=48GB VRAM, SSH-only), bootstrap ComfyUI "
+            "over SSH, and start localhost:8188 tunnel. prompt_enhance (default off) enables "
+            "bible-intent prompt expansion: prompt_enhance_backend='openrouter' runs it on the control "
+            "plane via an external LLM, 'pod' runs the role's own local upsampler."
+        ),
     )
     async def factory_up(
         gpu_filter: str = "L40S|RTX 6000Ada|RTX 6000 Ada|H100|A100|RTX PRO 6000|A40",
@@ -187,6 +192,8 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         bootstrap_models: bool = True,
         provider: Literal["runpod", "vastai"] | None = None,
         engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23",
+        prompt_enhance: bool = False,
+        prompt_enhance_backend: Literal["openrouter", "pod"] = "openrouter",
     ) -> str:
         return json.dumps(
             await svc.factory_up(
@@ -196,6 +203,8 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
                 bootstrap_models=bootstrap_models,
                 provider=provider,
                 engine=engine,
+                prompt_enhance=prompt_enhance,
+                prompt_enhance_backend=prompt_enhance_backend,
             ),
             indent=2,
         )
