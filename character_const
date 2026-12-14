@@ -1,0 +1,435 @@
+The best strategy to maintain character consistency in LTX-2.5 from a FLUX 3 first frame is to combine two-stage conditioning strength tuning with last-frame anchoring and subject-consistent prompting.
+
+1. Tune the Two-Stage Conditioning Strengths
+
+In ComfyUI’s official video_ltx2_5_i2v workflow, your FLUX 3 image is injected twice—once in the base generation stage and again during the 2x spatial upscale stage:
+• Dial in injection strengths: The default template injects the first frame at 0.7 in Stage 1 and 1.0 in Stage 2. If your character's face drifts during camera turns or large movements, raise Stage 1 conditioning to 0.85–1.0. If the character looks frozen in the first few frames, lower it back toward 0.7–0.8.
+• Match exact target dimensions: Ensure your FLUX 3 image matches the exact aspect ratio and target resolution (dimensions divisible by 32, with Stage 1 base resolution set to half your target output) so ComfyUI doesn't crop or stretch facial proportions before encoding.
+
+2. Anchor Both Ends with First-Last Frame (FLF2V)
+
+If the character turns their head, walks across the room, or changes expression over a 5–10 second clip, single-frame I2V can lose facial fidelity toward the end of the shot.
+• Generate a matching end frame in FLUX 3: Use FLUX 3 Image Klein's multi-reference input (feeding your FLUX 3 first frame as <ref_image_0>) to generate the exact closing pose and framing of the shot.
+• Bridge them with video_ltx2_5_flf2v: Feed the start frame (frame_idx: 0) and end frame (frame_idx: -1) into LTX-2.5's First-Last Frame workflow. Set the end-frame LTXVAddGuide strength to 0.7 for strict endpoint locking, or 0.3 if you want softer, more natural arrival motion.
+• Avoid middle keyframes for identity: Do not pin extra reference frames at middle timestamps (e.g., frame 60) just to remind LTX what the face looks like—middle LTXVAddGuide pins force rigid poses and cause unnatural warping if the motion doesn't line up.
+
+3. Add Dedicated Identity Conditioning for Hard Shots
+
+When a shot involves fast motion, occlusions, or multi-cut sequences where frame zero alone isn't enough:
+• Use a Reference Conditioning node or MSR LoRA: In ComfyUI, you can inject a clean front-facing portrait of your FLUX 3 character as a persistent negative-temporal reference token using nodes like LTX-2.5 Reference Conditioning (ComfyUI-GGUF-Loader) or the LTX-2.5-Multiple-Subject-Reference (MSR) LoRA. Unlike middle keyframes, these inject identity into self-attention across all frames without forcing a fixed pose.
+• Train a lightweight LTX-2.5 character LoRA for series work: If the same character appears across 10+ clips in different lighting and outfits, generate a 20–30 image turnaround/expression sheet in FLUX 3 first and train an LTX-2.5 character LoRA (rank 32–64, 500–2000 steps) so identity holds even when the character enters the frame mid-shot.
+
+4. Prompting & Chaining Discipline
+
+• Use a fixed character anchor block + motion-only clauses: Keep a consistent 10–15 word visual identifier for your character across every prompt (e.g., "the woman with short auburn hair in a dark olive trench coat"), then describe only what the subject does, how the camera moves, and what you hear. Never describe features that contradict the FLUX 3 image.
+• Keep clips to 4–5 seconds (97–121 frames at 24 fps) and chain: Identity drift compounds over 10-second single generations. Generate 4–5 second clips, extract the final clean frame, and use it as the starting frame for the next clip (or run a quick FLUX 3 reference pass if the last frame shows slight softening)
+
+
+Here is the complete Markdown document for your project repository:
+markdown
+# Multi-Pod ComfyUI Architecture Brief: FLUX 3 Image Klein + LTX-2.5
+
+**Target Stack:** Dual-Pod Headless ComfyUI (`POD_ROLE=flux3` & `POD_ROLE=ltx25`) + External Orchestrator  
+**Storage Strategy:** Shared Read-Only Network Volume (`/workspace/models`) + Local NVMe Staging (`/mnt/nvme/models`)
+
+---
+
+## 1. Executive Summary & Architecture
+
+To maintain strict facial, wardrobe, and prop consistency across multi-cut video scenes without VRAM/RAM contention or LoRA training overhead, this architecture decouples **spatial identity & composition (FLUX 3 Image Klein)** from **temporal motion & audio synthesis (LTX-2.5)** across two specialized GPU pods sharing one container image.
+
+```text
++-------------------------------------------------------------------+
+
+|                        ORCHESTRATOR AGENT                         |
+|  (Dispatches JSON via /prompt, routes assets, runs VLM QC checks) |
++---------------------------------+---------------------------------+
+                                  |
+         +------------------------+------------------------+
+
+         | HTTP API (:8188)                                | HTTP API (:8188)
+         v                                                 v
++---------------------------------+       +---------------------------------+
+
+|      POD A: POD_ROLE=flux3      |       |      POD B: POD_ROLE=ltx25      |
+|  Headless ComfyUI (Port 8188)   |       |  Headless ComfyUI (Port 8188)   |
+|  - Stage: /mnt/nvme/models (~11G)|      |  - Stage: /mnt/nvme/models (~50G)|
+|  - Task: Character sheets,      |       |  - Task: Two-stage I2V / FLF2V  |
+|    start/end keyframes & props  |       |    with synced audio synthesis  |
++----------------+----------------+       +----------------+----------------+
+                 |                                         ^
+
+                 | Writes PNGs               Reads PNGs    |
+                 v                                         |
++-------------------------------------------------------------------+
+
+|               SHARED NETWORK VOLUME (/workspace)                  |
+|  - /workspace/models   (Read-Only Source of Truth, ~61 GB total)  |
+|  - /workspace/projects (Shared Shot Assets, Keyframes & Outputs)  |
++-------------------------------------------------------------------+
+```
+
+### Tiered Storage & Boot Contract
+* **Shared Volume (`/workspace/models`):** Read-only model repository downloaded once. No pod writes to model directories after initial population.
+* **Local NVMe Staging (`/mnt/nvme/models`):** On container boot, `entrypoint.sh` copies only the active `POD_ROLE` weights to local NVMe and points ComfyUI via `extra_model_paths.yaml` (no symlinks).
+* **Container Disk Requirement:** Minimum **80–100 GB** ephemeral/NVMe scratch space to accommodate the ~50 GB LTX-2.5 staged set plus temporary latents.
+* **Prompt Expansion:** Both local prompt upsamplers (`Qwen3.5-9B` and `Gemma 4 E2B`) are omitted from GPU pods (~28 GB disk saved); the orchestrator expands prompts via external LLM API before dispatching `/prompt` payloads.
+
+---
+
+## 2. Multi-Cut Character Consistency Strategy
+
+### Step-by-Step Production Loop
+1. **Canonical Identity Pack (Pod A - FLUX 3):** Generate 1–3 clean character reference portraits (front, 3/4 profile, full outfit) once and store them in `/workspace/projects/<shot_id>/refs/`.
+2. **Shot Keyframe Generation (Pod A - FLUX 3):** For every storyboard cut, pass the character pack as `<ref_image_0..2>` alongside any prop references into FLUX 3 Image Klein with `CreateBoundingBoxes` to lock exact framing, props, and starting/ending poses.
+3. **VLM Gate (Orchestrator):** Before burning video GPU time, the orchestrator validates the generated `start_frame.png` (and optional `end_frame.png`) against the character sheet and shot brief.
+4. **Two-Stage Video & Audio Synthesis (Pod B - LTX-2.5):** Dispatch the approved keyframe(s) to Pod B at exact target dimensions (**divisible by 32**). Use Stage 1 conditioning strength `0.85–1.0` and Stage 2 upscale conditioning strength `1.0`.
+5. **Clip Chaining:** Limit clips to **4–5 seconds (`97–121` frames at 24 fps)**. Extract the final frame of Shot $N$ and either feed it directly into Shot $N+1$ or pass it through Pod A as a reference image to refresh facial sharpness.
+
+---
+
+## 3. Strategy Comparison: FLUX 3 Anchors vs. LTX-2.5 Character LoRA
+
+| Dimension | FLUX 3 Anchor + LTX-2.5 I2V/FLF2V | Standalone LTX-2.5 Character LoRA | Hybrid (FLUX 3 Anchors + LTX LoRA) |
+| :--- | :--- | :--- | :--- |
+| **Setup & Iteration Speed** | **Immediate** (zero training; swap outfits or props via reference images). | **Slow upfront** (dataset prep + 1.5–5 hrs GPU training per character). | **Slowest upfront**, fastest multi-episode execution. |
+| **First-Frame & Layout Control** | **Exact** (bounding boxes, prop placement, camera angle locked before video). | **Prompt-dependent** (harder to enforce exact prop placement or framing). | **Exact** (FLUX 3 locks layout; LoRA reinforces motion). |
+| **Mid-Motion / 180° Turn Stability** | **Moderate-High** (can drift during rapid head turns or heavy occlusion). | **High** (3D facial geometry baked into model weights across angles). | **Highest** (zero drift from frame 0 through extreme motion). |
+| **Off-Screen Entry & New Shots** | **Requires new FLUX 3 frame** (cannot easily enter an empty room in T2V). | **Native** (character can enter an empty scene via text-to-video). | **Native + Anchored** (supports both T2V entries and locked frames). |
+| **Hardware & Pod Footprint** | **Two-role pods** (~11 GB FLUX 3 role + ~50 GB LTX-2.5 role). | **Single-role pod** (LTX-2.5 + ~200 MB LoRA file only). | **Two-role pods** + LoRA file. |
+
+### Where FLUX 3 + LTX-2.5 Improves Over a LoRA
+* **Zero Outfit/Hair Lock-In:** Changing wardrobe, wounds, or lighting across cuts requires only updating the FLUX 3 keyframe, avoiding LoRA overfitting to training outfits.
+* **Higher Spatial Micro-Detail:** FLUX 3 establishes crisp skin pores, fabric textures, and multi-prop geometry in frame zero, raising LTX-2.5's visual baseline.
+* **Multi-Character & Prop Isolation:** Bounding-box + multi-reference conditioning cleanly separates multiple characters and props without LoRA weight bleeding.
+
+### Where FLUX 3 + LTX-2.5 Degrades Compared to a LoRA
+* **Extreme Head Turns & Occlusions:** Because LTX-2.5 conditions on 2D keyframe pixels, a full 180° turn away and back can cause subtle facial morphing on re-emergence.
+* **Opening-Frame Stiffness:** High Stage 1 conditioning (`0.9–1.0`) required to lock identity can make the first 10–15 frames feel slightly static before natural motion builds.
+* **Per-Cut Latency:** Every new camera angle requires a Pod A image pass and QC step before Pod B video rendering begins.
+
+---
+
+## 4. ComfyUI Headless API JSON Reference
+
+*Note: ComfyUI's `/prompt` endpoint executes the serialized **API Format** (`{"prompt": { ... }}`). The graphs below use standard node IDs so your orchestrator can dynamically inject prompt strings, image paths, bounding boxes, seeds, and output prefixes.*
+
+### Pod A (`POD_ROLE=flux3`): Multi-Reference + Bounding-Box Keyframe Graph
+
+```json
+{
+  "prompt": {
+    "10": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "flux-3-image-klein-int8.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "11": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen_3_vl_4b_fp8.safetensors",
+        "type": "flux3"
+      }
+    },
+    "12": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "flux3_vae.safetensors"
+      }
+    },
+    "20": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "char_ref_front.png"
+      }
+    },
+    "21": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "prop_ref_item.png"
+      }
+    },
+    "30": {
+      "class_type": "CreateBoundingBoxes",
+      "inputs": {
+        "width": 1280,
+        "height": 720,
+        "boxes_json": "[{\"id\": \"char_0\", \"ref_idx\": 0, \"bbox\":, \"label\": \"woman in dark olive trench coat\"}, {\"id\": \"prop_0\", \"ref_idx\": 1, \"bbox\":, \"label\": \"brass lantern on wooden table\"}]"
+      }
+    },
+    "31": {
+      "class_type": "Flux3KleinEncode",
+      "inputs": {
+        "clip": ["11", 0],
+        "vae": ["12", 0],
+        "prompt": "Cinematic medium shot in a dimly lit study, <ref_image_0> standing beside a mahogany desk looking toward the window, warm candlelight illuminating <ref_image_1> resting on the desk, 35mm film grain.",
+        "bounding_boxes": ["30", 0],
+        "ref_image_0": ["20", 0],
+        "ref_image_1": ["21", 0]
+      }
+    },
+    "40": {
+      "class_type": "EmptySD3LatentImage",
+      "inputs": {
+        "width": 1280,
+        "height": 720,
+        "batch_size": 1
+      }
+    },
+    "50": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": ["10", 0],
+        "positive": ["31", 0],
+        "negative": ["31", 1],
+        "latent_image": ["40", 0],
+        "seed": 4201984,
+        "steps": 16,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0
+      }
+    },
+    "60": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": ["50", 0],
+        "vae": ["12", 0]
+      }
+    },
+    "70": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": ["60", 0],
+        "filename_prefix": "shot_01/start_frame"
+      }
+    }
+  }
+}
+```
+
+### Pod B (`POD_ROLE=ltx25`): Two-Stage First-Last Frame (`FLF2V`) + Audio Graph
+
+```json
+{
+  "prompt": {
+    "100": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "ltx-2.5-fp8.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "101": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+Use code with caution.
+"clip_name": "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+"type": "ltxv"
+}
+},
+"102": {
+"class_type": "VAELoader",
+"inputs": {
+"vae_name": "ltx25_vae.safetensors"
+}
+},
+"103": {
+"class_type": "LTXVAudioVAELoader",
+"inputs": {
+"vae_name": "ltx25_audio_vae.safetensors"
+}
+},
+"110": {
+"class_type": "LoadImage",
+"inputs": {
+"image": "shot_01/start_frame_00001_.png"
+}
+},
+"111": {
+"class_type": "LoadImage",
+"inputs": {
+"image": "shot_01/end_frame_00001_.png"
+}
+},
+"120": {
+"class_type": "CLIPTextEncode",
+"inputs": {
+"clip": ["101", 0],
+"text": "The woman with short auburn hair in a dark olive trench coat slowly turns her head from the window toward the brass lantern on the desk, her expression shifting to quiet realization. Slow dolly-in camera movement. Soft rain tapping against glass and the faint crackle of a candle flame."
+}
+},
+"121": {
+"class_type": "CLIPTextEncode",
+"inputs": {
+"clip": ["101", 0],
+"text": "blurry, morphing face, distorted hands, static freeze, watermark, jitter"
+}
+},
+"122": {
+"class_type": "LTXVConditioning",
+"inputs": {
+"positive": ["120", 0],
+"negative": ["121", 0],
+"frame_rate": 24.0
+}
+},
+"130": {
+"class_type": "EmptyLTXVLatentVideo",
+"inputs": {
+"width": 640,
+"height": 360,
+"length": 97,
+"batch_size": 1
+}
+},
+"131": {
+"class_type": "LTXVEmptyLatentAudio",
+"inputs": {
+"frames_number": 97,
+"frame_rate": 24,
+"batch_size": 1
+}
+},
+"132": {
+"class_type": "LTXVAddGuide",
+"inputs": {
+"positive": ["122", 0],
+"negative": ["122", 1],
+"vae": ["102", 0],
+"latent": ["130", 0],
+"image": ["110", 0],
+"frame_idx": 0,
+"strength": 0.90
+}
+},
+"133": {
+"class_type": "LTXVAddGuide",
+"inputs": {
+"positive": ["132", 0],
+"negative": ["132", 1],
+"vae": ["102", 0],
+"latent": ["132", 2],
+"image": ["111", 0],
+"frame_idx": -1,
+"strength": 0.70
+}
+},
+"134": {
+"class_type": "LTXVConcatAVLatent",
+"inputs": {
+"video_latent": ["133", 2],
+"audio_latent": ["131", 0]
+}
+},
+"140": {
+"class_type": "KSampler",
+"inputs": {
+"model": ["100", 0],
+"positive": ["133", 0],
+"negative": ["133", 1],
+"latent_image": ["134", 0],
+"seed": 8842109,
+"steps": 20,
+"cfg": 3.0,
+"sampler_name": "euler",
+"scheduler": "simple",
+"denoise": 1.0
+}
+},
+"145": {
+"class_type": "LTXVSeparateAVLatent",
+"inputs": {
+"av_latent": ["140", 0]
+}
+},
+"150": {
+"class_type": "LTXVLatentUpsampler",
+"inputs": {
+"samples": ["145", 0],
+"upscale_model": "ltx-2.5-spatial-upscaler-x2.safetensors",
+"vae": ["102", 0]
+}
+},
+"151": {
+"class_type": "LTXVAddGuide",
+"inputs": {
+"positive": ["122", 0],
+"negative": ["122", 1],
+"vae": ["102", 0],
+"latent": ["150", 0],
+"image": ["110", 0],
+"frame_idx": 0,
+"strength": 1.0
+}
+},
+"152": {
+"class_type": "LTXVConcatAVLatent",
+"inputs": {
+"video_latent": ["151", 2],
+"audio_latent": ["145", 1]
+}
+},
+"160": {
+"class_type": "KSampler",
+"inputs": {
+"model": ["100", 0],
+"positive": ["151", 0],
+"negative": ["151", 1],
+"latent_image": ["152", 0],
+"seed": 8842110,
+"steps": 10,
+"cfg": 1.0,
+"sampler_name": "euler",
+"scheduler": "simple",
+"denoise": 0.45
+}
+},
+"165": {
+"class_type": "LTXVSeparateAVLatent",
+"inputs": {
+"av_latent": ["160", 0]
+}
+},
+"170": {
+"class_type": "VAEDecode",
+"inputs": {
+"samples": ["165", 0],
+"vae": ["102", 0]
+}
+},
+"171": {
+"class_type": "LTXVAudioVAEDecode",
+"inputs": {
+"samples": ["165", 1],
+"audio_vae": ["103", 0]
+}
+},
+"180": {
+"class_type": "VHS_VideoCombine",
+"inputs": {
+"images": ["170", 0],
+"audio": ["171", 0],
+"frame_rate": 24,
+"loop_count": 0,
+"filename_prefix": "shot_01/final_cut",
+"format": "video/h264-mp4",
+"save_output": true
+}
+}
+}
+}
+```
+
+5. Orchestrator Integration Notes
+
+1. Single-Frame I2V Fallback: If a storyboard cut has no predetermined closing frame, bypass Node 133 on Pod B by connecting Node 132 (start_frame guide) directly into Node 134 (LTXVConcatAVLatent) and Node 140 (KSampler).
+2. Resolution Alignment: Always keep Pod A's output resolution (1280x720) at an exact 2x multiple of Pod B's Stage 1 EmptyLTXVLatentVideo (640x360), ensuring Stage 2's 2x spatial upscaler aligns pixel-for-pixel with the FLUX 3 keyframe.
+3. Node Class Verification: Before deploying your container image, verify exact custom node class names (Flux3KleinEncode, CreateBoundingBoxes, LTXVAddGuide) against /object_info on each booted pod, as BFL and Lightricks periodically bump node wrapper names across ComfyUI updates.
+
+<FollowUp>
+Would you like a **Python orchestrator dispatch script** that posts these payloads sequentially via `/prompt` and polls `/history`, or a **VLM QC check template** to validate keyframes between Pod A and Pod B?
+</FollowUp>

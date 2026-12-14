@@ -24,6 +24,13 @@ from comfy_factory_mcp.models import (
     StoryManifest,
     utc_now_iso,
 )
+from comfy_factory_mcp.prompt_expander import (
+    ExpansionRequest,
+    PromptEnhanceBackend,
+    bible_context_fields,
+    build_bible_context,
+    expand_prompt,
+)
 from comfy_factory_mcp.qa_metrics import (
     FFMPEG_BIN,
     build_contact_strip,
@@ -515,6 +522,81 @@ class ShotDirector:
                 hits.append(line.strip())
         return hits[:20]
 
+    def _load_project_bible(self, project_name: str) -> dict[str, Any]:
+        """Read the project bible (project.json) if present; {} when absent or unreadable."""
+        path = self.project_dir(project_name) / "project.json"
+        if not path.exists():
+            return {}
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _prompt_enhance_config(self) -> tuple[bool, PromptEnhanceBackend]:
+        """Resolve (enabled, backend) from the active factory state, falling back to settings."""
+        from comfy_factory_mcp.cloud_providers import load_active_factory_state
+
+        state = load_active_factory_state(self.settings)
+        if state is not None:
+            return bool(state.prompt_enhance), state.prompt_enhance_backend
+        return bool(self.settings.prompt_enhance), self.settings.prompt_enhance_backend
+
+    async def _maybe_expand_prompt(
+        self,
+        *,
+        manifest: ShotManifest,
+        project: dict[str, Any],
+        stage: Literal["keyframes", "video"],
+        beat: str,
+        target: str,
+        mode: str,
+        duration_sec: float | None = None,
+        spoken_text: str | None = None,
+        reference_images: list[str] | None = None,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Expand ``beat`` for one stage, returning ``(prompt, provenance)``.
+
+        Enhancement is OFF by default: disabled, the beat is returned untouched with no provenance,
+        so an unenhanced run is unchanged. Any backend failure degrades to the original beat (the
+        expander never raises), with the reason kept in the provenance warnings.
+        """
+        enabled, backend = self._prompt_enhance_config()
+        if not enabled:
+            return beat, None
+        request = ExpansionRequest(
+            beat=beat,
+            target=target,
+            mode=mode,
+            bible_context=build_bible_context(bible_context_fields(manifest, project)),
+            duration_sec=duration_sec if duration_sec is not None else manifest.duration_sec,
+            trigger_words=[c.trigger_word for c in (manifest.characters or []) if c.trigger_word],
+            spoken_text=spoken_text,
+            negative_prompt=manifest.negative_prompt,
+            reference_images=list(reference_images or []),
+            target_canvas=f"{manifest.keyframes.width}:{manifest.keyframes.height}",
+        )
+        result = await expand_prompt(
+            request,
+            enabled=True,
+            backend=backend,
+            settings=self.settings,
+            comfy=self.comfy,
+        )
+        provenance = {
+            "stage": stage,
+            "source": result.source,
+            "backend": result.backend,
+            "template_id": result.template_id,
+            "template_version": result.template_version,
+            "model": result.model,
+            "target": target,
+            "mode": mode,
+            "expanded_at": utc_now_iso(),
+            "warnings": result.warnings,
+        }
+        return result.prompt, provenance
+
+
     async def generate_character_portrait(
         self,
         *,
@@ -658,6 +740,37 @@ class ShotDirector:
             lora_rel = await self._upload_character_lora(
                 character_name, "flux", scratch_tag, hf_ref=hf_flux
             )
+            # Optional prompt enhancement (OFF by default) for the keyframe stage: i2i when a
+            # character/prop reference exists (the model sees it), otherwise t2i.
+            bible_manifest = existing_manifest or ShotManifest(
+                project_name=project_name,
+                shot_id=shot_id,
+                character_name=character_name,
+                keyframes=KeyframeState(width=width, height=height, start_prompt=start_prompt),
+            )
+            project_bible = self._load_project_bible(project_name)
+            kf_refs = [str(anchor_local)] if anchor_local and anchor_local.is_file() else None
+            kf_mode = "i2i" if kf_refs else "t2i"
+            start_prompt, keyframe_expansion = await self._maybe_expand_prompt(
+                manifest=bible_manifest,
+                project=project_bible,
+                stage="keyframes",
+                beat=start_prompt,
+                target="flux",
+                mode=kf_mode,
+                reference_images=kf_refs,
+            )
+            if end_prompt:
+                end_prompt, end_expansion = await self._maybe_expand_prompt(
+                    manifest=bible_manifest,
+                    project=project_bible,
+                    stage="keyframes",
+                    beat=end_prompt,
+                    target="flux",
+                    mode=kf_mode,
+                    reference_images=kf_refs,
+                )
+                keyframe_expansion = keyframe_expansion or end_expansion
             workflow, node_map = self.comfy.load_workflow_and_map("wan22_keyframes")
             patched = self.comfy.patch_workflow(
                 workflow,
@@ -738,6 +851,7 @@ class ShotDirector:
                 negative_prompt=negative_prompt,
                 keyframes=kf_state,
             )
+        manifest.prompt_expansion = keyframe_expansion
         self.save_shot_manifest(sdir, manifest)
 
         story = self.load_or_create_story_manifest(project_name)
@@ -1027,7 +1141,27 @@ class ShotDirector:
         active_cue = audio_cue.strip() if audio_cue is not None else (manifest.audio_cue or "").strip()
         active_prompt = motion_prompt
         trigger_word = next((c.trigger_word.strip() for c in manifest.characters if c.trigger_word.strip()), "")
-        if active_engine in ("ltx23", "ltx25"):
+        # Optional prompt enhancement (OFF by default). An expanded LTX caption already carries the
+        # trigger word, the verbatim dialogue and the audio cue (the validator enforces it), so when
+        # an expansion succeeds we must not append them again; a fallback keeps the original assembly.
+        start_frame_local = manifest.keyframes.start_frame_path
+        active_prompt, prompt_expansion = await self._maybe_expand_prompt(
+            manifest=manifest,
+            project=self._load_project_bible(project_name),
+            stage="video",
+            beat=motion_prompt,
+            target=active_engine,
+            mode="i2v",
+            duration_sec=effective_duration,
+            spoken_text=active_spoken or None,
+            reference_images=(
+                [start_frame_local]
+                if start_frame_local and Path(start_frame_local).exists()
+                else None
+            ),
+        )
+        prompt_expanded = bool(prompt_expansion and prompt_expansion.get("source") == "expanded")
+        if active_engine in ("ltx23", "ltx25") and not prompt_expanded:
             if trigger_word and trigger_word.lower() not in active_prompt.lower():
                 active_prompt = f"{trigger_word}, {active_prompt}"
             if active_spoken and active_spoken.lower() not in active_prompt.lower():
@@ -1234,6 +1368,7 @@ class ShotDirector:
                 "seed": active_seed,
                 "lora_loaded": load_character_lora,
                 "prompt": active_prompt,
+                "prompt_expansion": prompt_expansion,
                 "negative_prompt": manifest.negative_prompt,
                 "spoken_text": active_spoken or None,
                 "audio_cue": active_cue or None,
@@ -1318,6 +1453,7 @@ class ShotDirector:
         manifest.render_run_id = scratch_tag
         manifest.rendered_at = utc_now_iso()
         manifest.prompt = active_prompt
+        manifest.prompt_expansion = prompt_expansion
         manifest.video_motion_prompt = motion_prompt
         if spoken_text is not None:
             manifest.spoken_text = active_spoken or None

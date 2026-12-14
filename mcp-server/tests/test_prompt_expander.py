@@ -7,6 +7,7 @@ import pytest
 from comfy_factory_mcp.config import FactorySettings
 from comfy_factory_mcp.prompt_expander import (
     ExpansionRequest,
+    bible_context_fields,
     build_bible_context,
     build_user_payload,
     expand_prompt,
@@ -121,6 +122,71 @@ def test_validate_expansion_accepts_and_rejects() -> None:
 def test_enhancement_is_off_by_default() -> None:
     assert FactorySettings().prompt_enhance is False
     assert FactorySettings().prompt_enhance_backend == "openrouter"
+
+
+def test_bible_context_fields_from_manifest() -> None:
+    from comfy_factory_mcp.models import CharacterSpec, KeyframeState, ShotManifest
+
+    manifest = ShotManifest(
+        project_name="p",
+        shot_id="s01_sh02",
+        scene_id="scene_01",
+        scene_name="Hora Punta",
+        shot_order=2,
+        character_name="D_Leston",
+        characters=[
+            CharacterSpec(
+                name="Leinad",
+                trigger_word="Leinad",
+                appearance="geometric cornrow braids",
+                default_wardrobe="cream linen suit",
+            )
+        ],
+        beat_summary="Doors hiss open; he steps onto the platform.",
+        spoken_text="Tranquilo.",
+        audio_cue="Ambience only.",
+        negative_prompt="jitter",
+        duration_sec=3.5,
+        keyframes=KeyframeState(width=1280, height=720),
+    )
+    project = {
+        "project": {"title": "Metro", "technical_specs": {"aspect_ratio": "16:9", "fps": 24}},
+        "style_guide": {
+            "visual_medium": "Photorealistic 35mm",
+            "genre_and_tone": "grounded urban drama",
+            "world_and_era": "present-day metro",
+            "lighting_philosophy": "motivated fluorescent",
+            "color_script": {"global_palette": "steel cyan"},
+            "cinema_studio_optics": {
+                "camera_body": "ARRI Alexa 35",
+                "lens_package": "Zeiss Supreme",
+                "focal_lengths_mm": [25, 50],
+                "default_aperture": "f/2.8",
+                "texture_and_grain": "fine grain",
+            },
+        },
+        "scenes": [
+            {
+                "id": "scene_01",
+                "plot_summary": "Rush hour.",
+                "dop_direction": {"time_of_day": "mid-morning", "camera_energy": "handheld"},
+            }
+        ],
+    }
+    fields = bible_context_fields(manifest, project)
+    assert fields["MEDIUM"] == "Photorealistic 35mm"
+    assert "ARRI Alexa 35" in fields["OPTICS"]
+    assert "25/50mm" in fields["OPTICS"]
+    assert fields["BEAT INTENT"] == "Doors hiss open; he steps onto the platform."
+    assert fields["DIALOGUE"] == '"Tranquilo."'
+    assert "Leinad" in fields["SUBJECTS"] and "cream linen suit" in fields["SUBJECTS"]
+    assert "scene_01" in fields["SCENE"]
+    assert "handheld" in fields["DOP DIRECTION"]
+    assert "3.50s" in fields["SHOT"]
+
+    block = build_bible_context(fields)
+    assert "OPTICS: ARRI Alexa 35" in block
+    assert block.endswith("=== END BIBLE CONTEXT ===")
 
 
 async def test_expand_prompt_disabled_returns_bible_text() -> None:

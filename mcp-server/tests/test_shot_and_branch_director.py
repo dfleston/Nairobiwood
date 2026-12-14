@@ -12,7 +12,7 @@ from PIL import Image
 from comfy_factory_mcp.comfy_client import ComfyUIClient
 from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs
 from comfy_factory_mcp.lora_trainer import LoRATrainer
-from comfy_factory_mcp.models import CharacterSpec
+from comfy_factory_mcp.models import CharacterSpec, KeyframeState, ShotManifest
 from comfy_factory_mcp.qa_metrics import FFMPEG_BIN, probe_media_info
 from comfy_factory_mcp.shot_director import (
     MAX_SHOT_LENGTH_BUFFER_SEC,
@@ -141,6 +141,40 @@ def test_shot_length_buffer_math() -> None:
     assert (ltx_frames - 1) % 8 == 0
     wan_frames = compute_wan_shot_frames(resolve_render_duration(3.5, 2.0), 24)
     assert (wan_frames - 1) % 4 == 0
+
+
+async def test_prompt_enhancement_defaults_off_and_degrades_cleanly(tmp_path: Path) -> None:
+    """Enhancement must be inert unless enabled, and must never fail a render when it fails."""
+    workflows_dir = Path(__file__).resolve().parents[2] / "workflows"
+    settings = FactorySettings(factory_data_dir=tmp_path / "factory")
+    ensure_data_dirs(settings)
+    director = ShotDirector(settings, FakeComfyClient(workflows_dir), tunnel=FakeTunnel(tmp_path))
+    manifest = ShotManifest(
+        project_name="p",
+        shot_id="s01",
+        character_name="c",
+        characters=[CharacterSpec(name="c", trigger_word="Leinad")],
+        keyframes=KeyframeState(width=1280, height=720),
+    )
+
+    # Off by default: the beat passes through untouched and no provenance is recorded.
+    prompt, provenance = await director._maybe_expand_prompt(
+        manifest=manifest, project={}, stage="video", beat="a beat", target="ltx25", mode="i2v"
+    )
+    assert prompt == "a beat"
+    assert provenance is None
+
+    # Enabled without a key: degrades to the beat but records why (never fails the render).
+    enabled = FactorySettings(factory_data_dir=tmp_path / "factory", prompt_enhance=True)
+    director2 = ShotDirector(enabled, FakeComfyClient(workflows_dir), tunnel=FakeTunnel(tmp_path))
+    prompt2, provenance2 = await director2._maybe_expand_prompt(
+        manifest=manifest, project={}, stage="video", beat="a beat", target="ltx25", mode="i2v"
+    )
+    assert prompt2 == "a beat"
+    assert provenance2 is not None
+    assert provenance2["stage"] == "video"
+    assert provenance2["source"] == "fallback"
+    assert any("openrouter_api_key" in w for w in provenance2["warnings"])
 
 
 async def test_keyframe_gate_and_pause_and_pivot_flow(tmp_path: Path) -> None:

@@ -158,6 +158,12 @@ class ShotManifest(BaseModel):
     # Exact parameters of the executed workflow (test-phase registry; also appended to
     # <shot>/render_log.jsonl and the graph saved to <shot>/workflow_executed.json).
     render_params: dict[str, Any] | None = None
+    # Scene-continuity flag (C1), set at bible level during story production: "independent" renders
+    # from this shot's own keyframe; "chain_from_previous_last_frame" starts from the previous shot's
+    # extracted last frame instead (consumed via generate_shot_keyframes(last_frame_handoff_shot_id=...)).
+    continuity_mode: Literal["independent", "chain_from_previous_last_frame"] = "independent"
+    # Prompt-enhancement provenance for the most recent expansion applied to this shot.
+    prompt_expansion: dict[str, Any] | None = None
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
 

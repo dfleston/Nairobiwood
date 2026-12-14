@@ -80,9 +80,14 @@ def load_templates(path: Path | None = None) -> dict[str, PromptTemplate]:
     return templates
 
 
+# The keyframe caption discipline is shared between the FLUX.3 role and the frozen legacy FLUX role,
+# and LTX-2.3 shares LTX-2.5's caption discipline, so both resolve to the current templates.
+TARGET_ALIASES = {"flux": "flux3", "ltx23": "ltx25"}
+
+
 def resolve_template_id(target: str, mode: str) -> str:
-    """Map a target ('flux3'/'ltx25') + mode ('t2i'/'i2i'/'t2v'/'i2v'/...) to a template id."""
-    return f"{target}/{mode}"
+    """Map a target ('flux3'/'flux'/'ltx25') + mode ('t2i'/'i2i'/'t2v'/'i2v'/...) to a template id."""
+    return f"{TARGET_ALIASES.get(target, target)}/{mode}"
 
 
 # Field order of the BIBLE CONTEXT block. Only labels with a value are emitted.
@@ -133,6 +138,105 @@ def render_system_prompt(template: PromptTemplate, *, duration_sec: float | None
         return template.system
     rendered = f"{duration_sec:.2f}" if duration_sec else "the shot's"
     return template.system.replace("<duration_sec>", rendered)
+
+
+def bible_context_fields(manifest: Any, project: dict[str, Any] | None = None) -> dict[str, str]:
+    """Map a ``ShotManifest`` (+ the project bible) to BIBLE CONTEXT fields.
+
+    Only fields the caller actually has are returned; ``build_bible_context`` drops the rest. This is
+    what makes an expansion reflect the bible rather than the model's imagination.
+    """
+    project = project or {}
+    style = project.get("style_guide") or {}
+    specs = (project.get("project") or {}).get("technical_specs") or {}
+    optics = style.get("cinema_studio_optics") or {}
+    color = style.get("color_script") or {}
+    title = (project.get("project") or {}).get("title") or ""
+
+    scene_id = str(getattr(manifest, "scene_id", "") or "")
+    scene = next((s for s in (project.get("scenes") or []) if s.get("id") == scene_id), {})
+    dop = scene.get("dop_direction") or {}
+
+    focal = optics.get("focal_lengths_mm") or []
+    optics_line = ", ".join(
+        str(part)
+        for part in (
+            optics.get("camera_body"),
+            optics.get("lens_package"),
+            "/".join(str(f) for f in focal) + "mm" if focal else None,
+            optics.get("default_aperture"),
+            optics.get("texture_and_grain"),
+        )
+        if part
+    )
+
+    subjects = []
+    for char in getattr(manifest, "characters", None) or []:
+        bits = [f"- {getattr(char, 'name', '')}"]
+        trigger = (getattr(char, "trigger_word", "") or "").strip()
+        if trigger:
+            bits.append(f"[trigger: {trigger}]")
+        appearance = (getattr(char, "appearance", "") or "").strip()
+        if appearance:
+            bits.append(f"| appearance: {appearance}")
+        wardrobe = (getattr(char, "default_wardrobe", "") or "").strip()
+        if wardrobe:
+            bits.append(f"| wardrobe: {wardrobe}")
+        subjects.append(" ".join(bits))
+
+    kf = getattr(manifest, "keyframes", None)
+    width = getattr(kf, "width", None) if kf else None
+    height = getattr(kf, "height", None) if kf else None
+    fps = getattr(manifest, "fps", None) or specs.get("fps") or 24
+    duration = getattr(manifest, "duration_sec", None)
+    spoken = (getattr(manifest, "spoken_text", None) or "").strip()
+    audio_mode = (
+        "native synchronized dialogue in its original language + foley ambience"
+        if spoken
+        else "no dialogue; ambience only"
+    )
+    continuity = (getattr(manifest, "inherited_wardrobe", "") or "").strip()
+    continuity_mode = getattr(manifest, "continuity_mode", "independent")
+    if continuity_mode and continuity_mode != "independent":
+        continuity = f"{continuity} | continuity: {continuity_mode}".strip(" |")
+
+    return {
+        "PROJECT": " - ".join(p for p in (title, style.get("genre_and_tone")) if p),
+        "MEDIUM": str(style.get("visual_medium") or ""),
+        "WORLD & ERA": str(style.get("world_and_era") or ""),
+        "LIGHTING PHILOSOPHY": str(style.get("lighting_philosophy") or ""),
+        "COLOUR SCRIPT": " | ".join(
+            p for p in (str(color.get("global_palette") or ""), f"this scene: {dop.get('color_override')}" if dop.get("color_override") else "") if p
+        ),
+        "OPTICS": optics_line,
+        "AUDIO MODE": audio_mode,
+        "SCENE": " ".join(
+            p for p in (f'{scene_id} "{getattr(manifest, "scene_name", "")}"'.strip(), str(scene.get("plot_summary") or "")) if p
+        ),
+        "DOP DIRECTION": ", ".join(
+            f"{label}={value}"
+            for label, value in (
+                ("time", dop.get("time_of_day")),
+                ("light", dop.get("lighting_setup")),
+                ("lens", dop.get("lens_strategy")),
+                ("energy", dop.get("camera_energy")),
+            )
+            if value
+        ),
+        "SHOT": " ".join(
+            p for p in (
+                f"{getattr(manifest, 'shot_id', '')} (#{getattr(manifest, 'shot_order', 1)} in scene)",
+                f"- {duration:.2f}s @ {fps}fps" if duration else "",
+                f"{width}x{height}" if width and height else str(specs.get("aspect_ratio") or ""),
+            ) if p
+        ),
+        "BEAT INTENT": str(getattr(manifest, "beat_summary", "") or ""),
+        "SUBJECTS": "\n".join(subjects),
+        "DIALOGUE": f'"{spoken}"' if spoken else "none",
+        "AUDIO CUE": str(getattr(manifest, "audio_cue", "") or ""),
+        "CONTINUITY": continuity,
+        "NEGATIVE": str(getattr(manifest, "negative_prompt", "") or ""),
+    }
 
 
 @dataclass
