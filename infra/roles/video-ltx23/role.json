@@ -10,6 +10,8 @@
   "comfy_bind": "127.0.0.1",
   "models_manifest": "experiments/ltx23-phase0/ltx23_models_manifest.json",
   "model_cache": "/workspace/models",
+  "model_staging": "/mnt/nvme/models",
+  "staging_mode": "copy",
   "workflows": ["ltx23_video_from_keyframes", "ltx23_character_board"],
   "node_packs": [
     "ComfyUI-LTXVideo",

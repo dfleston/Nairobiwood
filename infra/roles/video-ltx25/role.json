@@ -10,6 +10,8 @@
   "comfy_bind": "127.0.0.1",
   "models_manifest": "infra/roles/video-ltx25/ltx25_models_manifest.json",
   "model_cache": "/workspace/models",
+  "model_staging": "/mnt/nvme/models",
+  "staging_mode": "copy",
   "workflows": ["ltx25_video_from_keyframes"],
   "node_packs": [
     "ComfyUI-LTXVideo",

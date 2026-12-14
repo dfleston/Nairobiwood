@@ -43,6 +43,8 @@ Every role directory `infra/roles/<role>/` contains a `role.json`:
   "comfy_bind": "127.0.0.1",
   "models_manifest": "experiments/ltx23-phase0/ltx23_models_manifest.json",
   "model_cache": "/workspace/models",
+  "model_staging": "/mnt/nvme/models",
+  "staging_mode": "copy",
   "workflows": ["ltx23_video_from_keyframes", "ltx23_character_board"],
   "launch_flags": ["--disable-metadata", "--reserve-vram", "14"],
   "healthcheck": "healthcheck.sh",
@@ -63,6 +65,8 @@ Every role directory `infra/roles/<role>/` contains a `role.json`:
 | `comfy_port` / `comfy_bind` | ComfyUI listen port and bind address (loopback). |
 | `models_manifest` | Repo-root-relative path to the pinned HF weight manifest. |
 | `model_cache` | Container path where weights are staged (`/workspace/models` when a volume is attached). |
+| `model_staging` | Fast local tier (local NVMe, `/mnt/nvme/models`) this role's own weights are promoted into. |
+| `staging_mode` | `copy` (default) \| `symlink` \| `off`. `copy` uses reflink when the filesystem allows it. |
 | `workflows` | Workflow stems (`workflows/<stem>_pipeline.json`) this worker executes. |
 | `node_packs` | Custom-node packs the role's image must contain for its declared workflows (see `VALID_NODE_PACKS`). |
 | `launch_flags` | Extra ComfyUI `main.py` flags (e.g. `--reserve-vram 14`). |
@@ -168,4 +172,47 @@ the wrong pod makes the render silently proceed without it.
 registry stage with its owning role and whether that pod is up, one row per role, and the
 `missing_roles` a default render still needs. The Director Studio renders it as the **Fleet & Stage
 Routing** strip, so "what will render where" is answerable before a render fails.
+
+---
+
+## 7. Tiered model cache (2e)
+
+Two tiers, per the architecture brief's boot contract:
+
+```
+/workspace/models     shared, read-only, downloaded ONCE      (source of truth)
+        │  promote only THIS role's weights
+        ▼
+/mnt/nvme/models      fast local tier, per pod                 (what ComfyUI reads)
+```
+
+On boot `_bootstrap.sh` pulls the role's manifest into the shared tier, then promotes those weights
+into `model_staging` and writes `extra_model_paths.yaml` with the fast tier first and the shared tier
+as a fallback:
+
+```yaml
+nairobiwood_staged:
+    base_path: /mnt/nvme/models
+    diffusion_models: diffusion_models
+    ...
+nairobiwood_shared:
+    base_path: /workspace/models
+    diffusion_models: diffusion_models
+    ...
+```
+
+Three properties matter:
+
+- **No symlinks for the staged set.** A stale link would mask a missing weight, which is the exact
+  failure the tiering exists to avoid. `staging_mode: symlink` exists for a constrained host but is
+  not the default.
+- **It degrades, never breaks.** No local NVMe, a staging dir on the same filesystem as the shared
+  volume, or `STAGING_MODE=off` all fall back to the shared tier alone — the pre-2e behaviour.
+- **A weight that was never promoted is still found**, via the shared tier in the same config, so the
+  render gets slower rather than failing.
+
+`model_staging.py` computes the plan (and is unit-tested without a pod); `_bootstrap.sh` executes it.
+`test_model_staging.py` holds the drift guard between the two, because the subdir list is the one
+thing they could silently disagree about. Container disk: **80–100 GB** to hold the staged set plus
+temporary latents.
 

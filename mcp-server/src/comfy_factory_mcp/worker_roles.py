@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from comfy_factory_mcp.model_staging import DEFAULT_STAGING_DIR, VALID_STAGING_MODES
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ROLES_DIR = REPO_ROOT / "infra" / "roles"
 
@@ -52,6 +54,8 @@ _REQUIRED_FIELDS = (
     "comfy_bind",
     "models_manifest",
     "model_cache",
+    "model_staging",
+    "staging_mode",
     "workflows",
     "node_packs",
     "launch_flags",
@@ -80,6 +84,8 @@ class WorkerRole:
     comfy_bind: str
     models_manifest: str
     model_cache: str
+    model_staging: str
+    staging_mode: str
     workflows: tuple[str, ...]
     node_packs: tuple[str, ...]
     launch_flags: tuple[str, ...]
@@ -111,6 +117,8 @@ class WorkerRole:
             "comfy_bind": self.comfy_bind,
             "models_manifest": self.models_manifest,
             "model_cache": self.model_cache,
+            "model_staging": self.model_staging,
+            "staging_mode": self.staging_mode,
             "workflows": list(self.workflows),
             "node_packs": list(self.node_packs),
             "launch_flags": list(self.launch_flags),
@@ -182,6 +190,12 @@ def load_role(role_path: Path) -> WorkerRole:
     if min_vram_gb < 0:
         raise RoleManifestError(f"{role_path}: min_vram_gb must be >= 0.")
 
+    staging_mode = str(raw["staging_mode"])
+    if staging_mode not in VALID_STAGING_MODES:
+        raise RoleManifestError(
+            f"{role_path}: staging_mode '{staging_mode}' not in {sorted(VALID_STAGING_MODES)}."
+        )
+
     return WorkerRole(
         role=role,
         label=str(raw["label"]),
@@ -194,6 +208,8 @@ def load_role(role_path: Path) -> WorkerRole:
         comfy_bind=str(raw["comfy_bind"]),
         models_manifest=str(raw["models_manifest"]),
         model_cache=str(raw["model_cache"]),
+        model_staging=str(raw["model_staging"]),
+        staging_mode=staging_mode,
         workflows=_as_str_tuple(raw["workflows"], "workflows", role_path),
         node_packs=_as_str_tuple(raw["node_packs"], "node_packs", role_path),
         launch_flags=_as_str_tuple(raw["launch_flags"], "launch_flags", role_path),

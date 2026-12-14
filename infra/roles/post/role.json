@@ -10,6 +10,8 @@
   "comfy_bind": "127.0.0.1",
   "models_manifest": "infra/roles/post/post_models_manifest.json",
   "model_cache": "/workspace/models",
+  "model_staging": "/mnt/nvme/models",
+  "staging_mode": "copy",
   "workflows": ["post_export"],
   "node_packs": [
     "ComfyUI-VideoHelperSuite",
