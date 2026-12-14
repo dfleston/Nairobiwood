@@ -2,11 +2,11 @@
   "900": {
     "class_type": "MarkdownNote",
     "inputs": {
-      "text": "### FLUX.3 Image Klein Keyframes (Start + reference-anchored End)\n**Purpose:** Generates the approved Start Frame from a character reference (plus optional prop references) and an optional End Frame that is anchored to the generated Start Frame.\n\n- **Identity comes from references, not a LoRA.** FLUX.3 Klein takes multi-reference input (`ref_image_0..N`) plus `CreateBoundingBoxes`, so a character's likeness, wardrobe and prop placement are locked spatially before any video GPU time is spent. There is deliberately no character-LoRA node in this graph.\n- **Node 2 (`CLIPLoader`, type `flux3`):** FLUX.3 replaces FLUX.1's dual CLIP-L + T5-XXL with a single **Qwen3-VL-4B** encoder. One loader, not `DualCLIPLoader`.\n- **Node 3 (`VAELoader`):** FLUX.3 uses the Flux.2 VAE (`flux2-vae.safetensors`).\n- **Node 21 / 30 (`Flux3KleinEncode`):** each emits (positive, negative). At `cfg=1.0` the negative branch is unused, so this graph maps no negative prompt.\n- **Node 30 anchors the End Frame** by feeding the *generated* Start Frame (node 24) in as `ref_image_0`, which is the FLUX.3 equivalent of the FLUX.1 Kontext anchor.\n- **Runtime overrides (orchestrator):** `ShotDirector` sets the refs, bounding boxes, prompts, size, seeds and output prefixes; it drops nodes 30-34 when the shot has no End Frame. Node class names are checked against the pod's `/object_info` by `node_check` / `node_contract_status` before a render, because BFL renames these wrappers between releases."
+      "text": "### FLUX.3 Image Klein Keyframes (Start + reference-anchored End)\n**Purpose:** Generates the approved Start Frame from a character reference, and an optional End Frame anchored to the generated Start Frame.\n\n**Authored against `flux3_ground_truth.md`, verified by cloning ComfyUI and reading its source - NOT from the architecture brief, whose FLUX.3 spec was fabricated (it named a node class that does not exist).**\n\n- **Identity is reference-based, not a LoRA.** References feed `ReferenceMultiLatent`, which encodes them and appends their latents to the conditioning. Its `images` input is an Autogrow: the API keys are `images.image0`, `images.image1`, ... up to 99, so this graph carries exactly one reference and the orchestrator adds more by id when a shot has them.\n- **Node 2 (`CLIPLoader`, type `flux3`):** FLUX.3 replaces FLUX.1's dual CLIP-L + T5-XXL with a single Qwen3-VL-4B. One loader, not `DualCLIPLoader`. The prompt goes through an ordinary `CLIPTextEncode`.\n- **Nodes 14-16 (`alpha` -> `mu = log(alpha)` -> `ModelSamplingFlux`):** FLUX.3's timestep shift is derived from `alpha` (16.0 -> mu 2.77259). This is required; the node's own defaults (1.15 / 0.5) are NOT the FLUX.3 setting.\n- **Node 17 (`EmptyFlux2LatentImage`):** the Flux 2/3 latent is 128-channel, so an SD3 latent would be wrong.\n- **Node 19 (`KSampler`):** 16 steps at cfg 1.0 - the distilled model's 'guidance none' schedule. The negative is wired but unused at cfg 1.\n- **Node 31 anchors the End Frame** by feeding the *generated* Start Frame (node 20) in as `images.image0` - the FLUX.3 equivalent of the FLUX.1 Kontext anchor. Dropped entirely when the shot has no End Frame.\n- **The prompt upsampler (PUP) is deliberately NOT wired here.** BFL: 'do not use the model without it', but PUP is a 9 GB 9B LLM and a separate decision (flux3_ground_truth.md §6). The orchestrator's prompt_expander is the current substitute.\n- **Layout boxes are deliberately NOT wired here.** `CreateBoundingBoxes` and `Flux3LayoutPrompt` are both `is_experimental`, and the former is canvas-first (socketless editor state); every official template ships its boxes empty and the model works from prose layout. Boxes are an opt-in addition, not a default.\n- **Runtime overrides (orchestrator):** `ShotDirector._patch_flux3_keyframes` sets the reference, prompts, canvas (nodes 16 and 17), seeds and output prefixes."
     },
     "_meta": {
-      "title": "READ FIRST - FLUX.3 Klein keyframes",
-      "description": "Multi-reference + bounding-box keyframe generation with a Qwen3-VL encoder."
+      "title": "READ FIRST - FLUX.3 Klein keyframes (verified graph)",
+      "description": "Multi-reference keyframe generation via ReferenceMultiLatent + Qwen3-VL, with the alpha-derived timestep shift."
     }
   },
   "1": {
@@ -17,18 +17,19 @@
     },
     "_meta": {
       "title": "[1] FLUX.3 Image Klein Diffusion Model (int8 ConvRot)",
-      "description": "The int8 ConvRot single-file repackage. Swap to -nvfp4 on Blackwell, or -bf16 when VRAM allows."
+      "description": "The int8 ConvRot single-file repackage; swap to -nvfp4 on Blackwell or -bf16 when VRAM allows."
     }
   },
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
       "clip_name": "qwen3vl_4b_int8_convrot.safetensors",
-      "type": "flux3"
+      "type": "flux3",
+      "device": "default"
     },
     "_meta": {
       "title": "[2] Qwen3-VL-4B Text/Vision Encoder (type: flux3)",
-      "description": "FLUX.3's single encoder. Replaces FLUX.1's DualCLIPLoader (CLIP-L + T5-XXL)."
+      "description": "FLUX.3's single encoder, replacing FLUX.1's DualCLIPLoader."
     }
   },
   "3": {
@@ -38,75 +39,121 @@
     },
     "_meta": {
       "title": "[3] FLUX.3 VAE (Flux.2 VAE)",
-      "description": "The Flux.2 VAE that FLUX.3 ships with."
+      "description": "Required by ReferenceMultiLatent: references are silently ignored when no VAE is connected."
     }
   },
   "10": {
     "class_type": "LoadImage",
     "inputs": {
-      "image": "char_ref_front.png"
+      "image": "scratch/character_ref.png"
     },
     "_meta": {
-      "title": "[10] Character Reference (Master Portrait / previous last frame)",
-      "description": "Identity source. Uploaded by ShotDirector from the project's master portrait or a handoff frame."
+      "title": "[10] Character Reference (master portrait, character sheet, or handoff frame)",
+      "description": "Uploaded by ShotDirector. Add nodes 22+ and further images.imageN keys for more references (the Autogrow allows up to 99)."
     }
   },
   "11": {
-    "class_type": "LoadImage",
-    "inputs": {
-      "image": "prop_ref_item.png"
-    },
-    "_meta": {
-      "title": "[11] Optional Prop / Wardrobe Reference",
-      "description": "Second reference. Dropped by ShotDirector when the shot has no prop reference."
-    }
-  },
-  "20": {
-    "class_type": "CreateBoundingBoxes",
-    "inputs": {
-      "width": 1280,
-      "height": 720,
-      "boxes_json": "[]"
-    },
-    "_meta": {
-      "title": "[20] Bounding Boxes (locks framing, props and pose before video)",
-      "description": "boxes_json is a list of {id, ref_idx, bbox, label}. The label is a short visual phrase the encoder can ground."
-    }
-  },
-  "21": {
-    "class_type": "Flux3KleinEncode",
+    "class_type": "CLIPTextEncode",
     "inputs": {
       "clip": ["2", 0],
-      "vae": ["3", 0],
-      "prompt": "Cinematic medium shot, <ref_image_0> in a dimly lit study looking toward the window.",
-      "bounding_boxes": ["20", 0],
-      "ref_image_0": ["10", 0],
-      "ref_image_1": ["11", 0]
+      "text": "Cinematic medium shot of the character in the described scene."
     },
     "_meta": {
-      "title": "[21] Encode Start Frame (positive + negative)",
-      "description": "Output 0 is positive, output 1 negative. At cfg=1.0 the negative is unused."
+      "title": "[11] Start Frame Positive Prompt",
+      "description": "Never describe features that contradict the reference image."
     }
   },
-  "22": {
-    "class_type": "EmptySD3LatentImage",
+  "12": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "morphing face, extra limbs, jitter, flicker, low quality, watermark"
+    },
+    "_meta": {
+      "title": "[12] Negative Prompt (unused at cfg 1)",
+      "description": "Wired for completeness; the distilled model runs at cfg 1.0 so the negative does not affect the result."
+    }
+  },
+  "13": {
+    "class_type": "ReferenceMultiLatent",
+    "inputs": {
+      "positive": ["11", 0],
+      "negative": ["12", 0],
+      "vae": ["3", 0],
+      "resolution": "resize",
+      "resolution.megapixels": 1.0,
+      "images.image0": ["10", 0]
+    },
+    "_meta": {
+      "title": "[13] Start Frame References (ReferenceMultiLatent)",
+      "description": "Encodes the reference images and appends their latents to both conditionings. resolution 'resize' at 1 MP matches BFL's own template; 'keep resolution' uses them as-is."
+    }
+  },
+  "14": {
+    "class_type": "PrimitiveFloat",
+    "inputs": {
+      "value": 16.0
+    },
+    "_meta": {
+      "title": "[14] alpha (16.0)",
+      "description": "FLUX.3's timestep-shift parameter. BFL's template uses 16.0."
+    }
+  },
+  "15": {
+    "class_type": "ComfyMathExpression",
+    "inputs": {
+      "expression": "log(a)",
+      "values.a": ["14", 0]
+    },
+    "_meta": {
+      "title": "[15] mu = ln(alpha)",
+      "description": "16.0 -> 2.77259, which feeds both shifts of node 16."
+    }
+  },
+  "16": {
+    "class_type": "ModelSamplingFlux",
+    "inputs": {
+      "model": ["1", 0],
+      "max_shift": ["15", 0],
+      "base_shift": ["15", 0],
+      "width": 1280,
+      "height": 720
+    },
+    "_meta": {
+      "title": "[16] Timestep Shift (from alpha)",
+      "description": "Both shifts come from mu. width/height set the shift's resolution term and must match the canvas."
+    }
+  },
+  "17": {
+    "class_type": "EmptyFlux2LatentImage",
     "inputs": {
       "width": 1280,
       "height": 720,
       "batch_size": 1
     },
     "_meta": {
-      "title": "[22] Start Frame Latent",
-      "description": "Dimensions must be divisible by 32 so the LTX-2.5 Stage-1 half-resolution pass aligns pixel-for-pixel."
+      "title": "[17] Output Latent (128-channel Flux 2/3)",
+      "description": "Dimensions must be divisible by 32 so the LTX video stage's half-resolution pass aligns."
     }
   },
-  "23": {
+  "18": {
+    "class_type": "RepeatLatentBatch",
+    "inputs": {
+      "samples": ["17", 0],
+      "amount": 1
+    },
+    "_meta": {
+      "title": "[18] Batch the Latent",
+      "description": "Shared by both the Start and End samplers."
+    }
+  },
+  "19": {
     "class_type": "KSampler",
     "inputs": {
-      "model": ["1", 0],
-      "positive": ["21", 0],
-      "negative": ["21", 1],
-      "latent_image": ["22", 0],
+      "model": ["16", 0],
+      "positive": ["13", 0],
+      "negative": ["13", 1],
+      "latent_image": ["18", 0],
       "seed": 42,
       "steps": 16,
       "cfg": 1.0,
@@ -115,66 +162,65 @@
       "denoise": 1.0
     },
     "_meta": {
-      "title": "[23] Sample Start Frame",
-      "description": "16 steps at cfg 1.0 is the FLUX.3 Klein schedule."
+      "title": "[19] Sample Start Frame (16 steps, cfg 1)",
+      "description": "The distilled model's schedule."
     }
   },
-  "24": {
+  "20": {
     "class_type": "VAEDecode",
     "inputs": {
-      "samples": ["23", 0],
+      "samples": ["19", 0],
       "vae": ["3", 0]
     },
     "_meta": {
-      "title": "[24] Decode Start Frame",
-      "description": "Also the reference fed to the End Frame branch (node 30)."
+      "title": "[20] Decode Start Frame",
+      "description": "Also the reference fed to the End Frame branch (node 31)."
     }
   },
-  "25": {
+  "21": {
     "class_type": "SaveImage",
     "inputs": {
-      "images": ["24", 0],
+      "images": ["20", 0],
       "filename_prefix": "scratch/flux3_keyframes/start_frame"
     },
     "_meta": {
-      "title": "[25] Save Start Frame",
+      "title": "[21] Save Start Frame",
       "description": "ShotDirector downloads this as keyframes/start_frame.png."
     }
   },
   "30": {
-    "class_type": "Flux3KleinEncode",
+    "class_type": "CLIPTextEncode",
     "inputs": {
       "clip": ["2", 0],
-      "vae": ["3", 0],
-      "prompt": "Cinematic medium shot, <ref_image_0> turning her head toward the desk, same framing and lighting.",
-      "bounding_boxes": ["20", 0],
-      "ref_image_0": ["24", 0],
-      "ref_image_1": ["11", 0]
+      "text": "The character turns toward the described action, same framing and lighting."
     },
     "_meta": {
-      "title": "[30] Encode End Frame (anchored to the generated Start Frame)",
-      "description": "ref_image_0 is the decoded Start Frame (node 24), which is the FLUX.3 equivalent of the FLUX.1 Kontext anchor. Dropped entirely when the shot has no End Frame."
+      "title": "[30] End Frame Positive Prompt",
+      "description": "Dropped along with 31-34 when the shot has no End Frame."
     }
   },
   "31": {
-    "class_type": "EmptySD3LatentImage",
+    "class_type": "ReferenceMultiLatent",
     "inputs": {
-      "width": 1280,
-      "height": 720,
-      "batch_size": 1
+      "positive": ["30", 0],
+      "negative": ["12", 0],
+      "vae": ["3", 0],
+      "resolution": "resize",
+      "resolution.megapixels": 1.0,
+      "images.image0": ["20", 0]
     },
     "_meta": {
-      "title": "[31] End Frame Latent",
-      "description": "Same dimensions as the Start Frame so the two frames cut together."
+      "title": "[31] End Frame References (anchored to the generated Start Frame)",
+      "description": "images.image0 is the decoded Start Frame (node 20) - the FLUX.3 equivalent of the FLUX.1 Kontext anchor, so the two frames share identity, wardrobe and lighting."
     }
   },
   "32": {
     "class_type": "KSampler",
     "inputs": {
-      "model": ["1", 0],
-      "positive": ["30", 0],
-      "negative": ["30", 1],
-      "latent_image": ["31", 0],
+      "model": ["16", 0],
+      "positive": ["31", 0],
+      "negative": ["31", 1],
+      "latent_image": ["18", 0],
       "seed": 43,
       "steps": 16,
       "cfg": 1.0,

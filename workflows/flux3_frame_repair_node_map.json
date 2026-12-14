@@ -3,7 +3,7 @@
     "node_id": "1",
     "input_key": "image",
     "type": "string",
-    "description": "Raw Frame K to repair"
+    "description": "Raw Frame K to repair (also the reference the edit is conditioned on)"
   },
   "mask_override_image": {
     "node_id": "2",
@@ -18,43 +18,37 @@
     "description": "Phrase to ground (e.g. 'the hands'); ignored when a brushed mask is supplied"
   },
   "repair_prompt": {
-    "node_id": "21",
-    "input_key": "prompt",
+    "node_id": "11",
+    "input_key": "text",
     "type": "string",
-    "description": "FLUX.3 edit instruction; the raw frame is addressed as <ref_image_0>"
+    "description": "FLUX.3 edit instruction; describe the correction, not the whole scene"
   },
   "width": {
-    "node_id": "20",
+    "node_id": "17",
     "input_key": "width",
     "type": "integer",
-    "description": "Canvas width (must be divisible by 32); also raw-overridden on node 22"
+    "description": "Canvas width (divisible by 32); the orchestrator also sets node 16 via raw overrides"
   },
   "height": {
-    "node_id": "20",
+    "node_id": "17",
     "input_key": "height",
     "type": "integer",
-    "description": "Canvas height (must be divisible by 32); also raw-overridden on node 22"
+    "description": "Canvas height (divisible by 32); the orchestrator also sets node 16 via raw overrides"
   },
-  "bounding_boxes": {
-    "node_id": "20",
-    "input_key": "boxes_json",
-    "type": "string",
-    "description": "JSON list of {id, ref_idx, bbox, label} scoping the edit"
-  },
-  "inpaint_denoise": {
-    "node_id": "23",
-    "input_key": "denoise",
-    "type": "float",
-    "description": "Edit denoise; keep below 1.0 so unmasked pixels survive"
+  "steps": {
+    "node_id": "19",
+    "input_key": "steps",
+    "type": "integer",
+    "description": "Sampler steps (16 for FLUX.3 Klein)"
   },
   "seed": {
-    "node_id": "23",
+    "node_id": "19",
     "input_key": "seed",
     "type": "integer",
     "description": "Repair seed"
   },
   "output_prefix": {
-    "node_id": "26",
+    "node_id": "22",
     "input_key": "filename_prefix",
     "type": "string",
     "description": "Output filename prefix for the repaired frame"

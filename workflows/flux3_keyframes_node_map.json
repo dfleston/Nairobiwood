@@ -3,58 +3,46 @@
     "node_id": "10",
     "input_key": "image",
     "type": "string",
-    "description": "Identity reference (master portrait or handoff frame) uploaded to ComfyUI input/"
-  },
-  "prop_ref_image": {
-    "node_id": "11",
-    "input_key": "image",
-    "type": "string",
-    "description": "Optional prop/wardrobe reference; the orchestrator drops node 11 when absent"
-  },
-  "width": {
-    "node_id": "20",
-    "input_key": "width",
-    "type": "integer",
-    "description": "Canvas width (must be divisible by 32); also raw-overridden on nodes 22 and 31"
-  },
-  "height": {
-    "node_id": "20",
-    "input_key": "height",
-    "type": "integer",
-    "description": "Canvas height (must be divisible by 32); also raw-overridden on nodes 22 and 31"
-  },
-  "bounding_boxes": {
-    "node_id": "20",
-    "input_key": "boxes_json",
-    "type": "string",
-    "description": "JSON list of {id, ref_idx, bbox, label} locking framing, props and pose"
+    "description": "Identity reference (character sheet, master portrait or handoff frame) uploaded to ComfyUI input/"
   },
   "start_prompt": {
-    "node_id": "21",
-    "input_key": "prompt",
+    "node_id": "11",
+    "input_key": "text",
     "type": "string",
-    "description": "Start Frame caption; reference images are addressed as <ref_image_0>, <ref_image_1>"
+    "description": "Start Frame caption; never contradict the reference image"
   },
-  "end_prompt": {
-    "node_id": "30",
-    "input_key": "prompt",
+  "negative_prompt": {
+    "node_id": "12",
+    "input_key": "text",
     "type": "string",
-    "description": "End Frame caption, anchored to the generated Start Frame"
+    "description": "Negative caption (unused at cfg 1.0)"
+  },
+  "width": {
+    "node_id": "17",
+    "input_key": "width",
+    "type": "integer",
+    "description": "Canvas width (divisible by 32); the orchestrator also sets nodes 16 and 17 via raw overrides"
+  },
+  "height": {
+    "node_id": "17",
+    "input_key": "height",
+    "type": "integer",
+    "description": "Canvas height (divisible by 32); the orchestrator also sets node 16 via raw overrides"
   },
   "steps": {
-    "node_id": "23",
+    "node_id": "19",
     "input_key": "steps",
     "type": "integer",
-    "description": "Sampler steps (16 is the FLUX.3 Klein schedule); also raw-overridden on node 32"
+    "description": "Sampler steps (16 is the FLUX.3 Klein schedule)"
   },
   "cfg": {
-    "node_id": "23",
+    "node_id": "19",
     "input_key": "cfg",
     "type": "float",
-    "description": "CFG (1.0 for Klein); also raw-overridden on node 32"
+    "description": "CFG (1.0 - 'guidance none' for the distilled model)"
   },
   "start_seed": {
-    "node_id": "23",
+    "node_id": "19",
     "input_key": "seed",
     "type": "integer",
     "description": "Start Frame seed"
@@ -65,8 +53,14 @@
     "type": "integer",
     "description": "End Frame seed"
   },
+  "end_prompt": {
+    "node_id": "30",
+    "input_key": "text",
+    "type": "string",
+    "description": "End Frame caption, anchored to the generated Start Frame"
+  },
   "start_prefix": {
-    "node_id": "25",
+    "node_id": "21",
     "input_key": "filename_prefix",
     "type": "string",
     "description": "Output filename prefix for the Start Frame"

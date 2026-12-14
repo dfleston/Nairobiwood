@@ -141,4 +141,6 @@ def test_registry_entries_are_well_formed() -> None:
         assert set(stage["engines"]) <= valid_engines, f"{ident}: unknown engine in {stage['engines']}"
         assert stage["outputs"], f"{ident}: no declared outputs"
         assert stage["label"], f"{ident}: no label"
-        assert stage.get("node_packs_required"), f"{ident}: no node_packs_required"
+        # Presence, not truthiness: a pipeline built entirely from core ComfyUI legitimately
+        # declares an empty list (e.g. flux3-keyframes), while a missing key is still an error.
+        assert "node_packs_required" in stage, f"{ident}: no node_packs_required"

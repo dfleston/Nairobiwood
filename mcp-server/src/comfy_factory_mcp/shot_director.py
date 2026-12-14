@@ -455,13 +455,18 @@ class ShotDirector:
         width: int,
         height: int,
         scratch_tag: str,
+        negative_prompt: str | None = None,
     ) -> dict[str, Any]:
-        """Patch the FLUX.3 keyframe graph: reference image, bounding boxes, prompts, size, seeds.
+        """Patch the FLUX.3 keyframe graph: reference, prompts, canvas, seeds.
 
         FLUX.3 takes identity from multi-reference input rather than a character LoRA, so the
         character reference is mandatory and the graph carries no LoRA node. The End Frame branch is
-        dropped entirely when the shot has no End Frame; otherwise node 30 already references the
-        generated Start Frame (node 24), which is the FLUX.3 equivalent of the FLUX.1 Kontext anchor.
+        dropped entirely when the shot has no End Frame; otherwise node 31 already references the
+        generated Start Frame (node 20), which is the FLUX.3 equivalent of the FLUX.1 Kontext anchor.
+
+        No layout boxes are set. `CreateBoundingBoxes` and `Flux3LayoutPrompt` are experimental,
+        optional in every official template, and the box coordinate convention is still unconfirmed
+        (flux3_ground_truth.md §5.1), so keyframes run on prose layout.
         """
         if anchor_local is None or not anchor_local.is_file():
             raise FileNotFoundError(
@@ -469,45 +474,29 @@ class ShotDirector:
                 "(master portrait or handoff frame) is required."
             )
         reference_rel = await comfy.upload_image(anchor_local, subfolder=f"scratch/{scratch_tag}")
-        boxes = [
-            {
-                "id": "char_0",
-                "ref_idx": 0,
-                "bbox": [0, 0, width, height],
-                "label": "the character",
-            }
-        ]
+        params: dict[str, Any] = {
+            "character_ref_image": reference_rel,
+            "start_prompt": start_prompt,
+            "end_prompt": end_prompt or start_prompt,
+            "width": width,
+            "height": height,
+            "steps": 16,
+            "cfg": 1.0,
+            "start_seed": seed,
+            "end_seed": seed + 1,
+            "start_prefix": f"scratch/{scratch_tag}/start_frame",
+            "end_prefix": f"scratch/{scratch_tag}/end_frame",
+        }
+        if negative_prompt is not None:
+            params["negative_prompt"] = negative_prompt
         patched = comfy.patch_workflow(
             workflow,
             node_map,
-            {
-                "character_ref_image": reference_rel,
-                "width": width,
-                "height": height,
-                "bounding_boxes": json.dumps(boxes),
-                "start_prompt": start_prompt,
-                "end_prompt": end_prompt or start_prompt,
-                "steps": 16,
-                "cfg": 1.0,
-                "start_seed": seed,
-                "end_seed": seed + 1,
-                "start_prefix": f"scratch/{scratch_tag}/start_frame",
-                "end_prefix": f"scratch/{scratch_tag}/end_frame",
-            },
+            params,
+            # ModelSamplingFlux derives the timestep shift from the canvas and is a raw node rather
+            # than a semantic param, so its size is set alongside node 17's.
+            raw_overrides={("16", "width"): width, ("16", "height"): height},
         )
-        # The latent nodes are raw, not semantic params, so set their canvas directly.
-        for latent_nid in ("22", "31"):
-            node = patched.get(latent_nid)
-            if isinstance(node, dict):
-                node["inputs"]["width"] = width
-                node["inputs"]["height"] = height
-        # No prop reference is staged yet, so drop node 11 and its ref_image_1 wiring rather than
-        # leaving the graph loading a placeholder image.
-        patched.pop("11", None)
-        for enc_nid in ("21", "30"):
-            node = patched.get(enc_nid)
-            if isinstance(node, dict):
-                node["inputs"].pop("ref_image_1", None)
         if not end_prompt:
             for end_nid in ("30", "31", "32", "33", "34"):
                 patched.pop(end_nid, None)

@@ -1,4 +1,4 @@
-"""Validate all 5 ComfyUI API-format workflows and companion node maps."""
+"""Validate every ComfyUI API-format workflow and companion node map."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ EXPECTED_PAIRS = [
     "ltx23_video_from_keyframes",
     "ltx23_character_board",
     "ltx25_video_from_keyframes",
+    "flux3_keyframes",
+    "flux3_frame_repair",
 ]
 
 

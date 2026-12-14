@@ -23,10 +23,10 @@
       "workflow": "flux3_keyframes",
       "engines": [],
       "default": false,
-      "node_packs_required": ["ComfyUI-KJNodes", "ComfyUI-VideoHelperSuite"],
+      "node_packs_required": [],
       "outputs": ["keyframes/start_frame.png", "keyframes/end_frame.png"],
       "models_missing_acknowledged": [],
-      "notes": "The FLUX.3 implementation of the keyframe stage: multi-reference + bounding boxes, one Qwen3-VL-4B encoder instead of CLIP-L + T5-XXL, and the Flux.2 VAE. Identity is reference-based, so there is deliberately no character-LoRA node. NON-DEFAULT, and KNOWN-BROKEN: this graph was authored from the architecture brief, whose FLUX.3 spec turned out to be fabricated (it uses a node class that does not exist). See flux3_ground_truth.md for the verified graph and rewrite it against that before any flux3 render."
+      "notes": "The FLUX.3 implementation of the keyframe stage: multi-reference identity, one Qwen3-VL-4B encoder instead of CLIP-L + T5-XXL, and the Flux.2 VAE. Identity is reference-based, so there is deliberately no character-LoRA node. NON-DEFAULT until a live render validates it. The graph is authored against the verified contract in flux3_ground_truth.md (ReferenceMultiLatent + CLIPTextEncode on a CLIPLoader of type flux3, plus the alpha-derived ModelSamplingFlux shift); the earlier brief-derived version was fabricated. `node_packs_required` is empty on purpose: the generation path is entirely core ComfyUI, and the layout-box pair (the experimental CreateBoundingBoxes/Flux3LayoutPrompt) is deliberately not wired."
     },
     {
       "id": "repair",
@@ -52,7 +52,7 @@
       "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-SAM2", "ComfyUI-KJNodes"],
       "outputs": ["branches/<checkpoint>/frame_<K>_repaired.png"],
       "models_missing_acknowledged": [],
-      "notes": "Keeps the identical Florence-2 + SAM 2.1 mask front-end and swaps the diffusion core to FLUX.3. NON-DEFAULT, and KNOWN-BROKEN for the same reason as flux3-keyframes: the diffusion core was authored from the brief's fabricated spec. Rewrite against flux3_ground_truth.md (ReferenceMultiLatent + ModelSamplingFlux + CLIPTextEncode on a CLIPLoader of type flux3)."
+      "notes": "Keeps the identical Florence-2 + SAM 2.1 mask front-end and swaps the diffusion core to FLUX.3. NON-DEFAULT until a live render validates it. Authored against the verified contract in flux3_ground_truth.md; note that ImageCompositeMasked - not the denoise value - is what scopes the edit, because FLUX.3 Klein is an edit model at cfg 1.0 rather than a denoiser."
     },
     {
       "id": "video-ltx25",

@@ -111,10 +111,9 @@ reference images). Every official template ships `boxes_json` **empty** — it i
 | `CreateBoundingBoxes` `{"id","ref_idx","bbox","label"}` | `{"id","desc","bbox"}`, bbox `[y_min,x_min,y_max,x_max]` normalised |
 | "both local prompt upsamplers omitted (~28 GB saved)" | **BFL: "Do not use either model without the prompt upsampler"** — see §6 |
 
-This is why the two committed pipelines `workflows/flux3_keyframes_pipeline.json` and
-`workflows/flux3_frame_repair_pipeline.json` **cannot run**: they reference a class that does not exist.
-They are registered `default: false`, so nothing in production is affected, but they need rewriting
-against §3 before any FLUX.3 render.
+This is why the two originally committed pipelines referenced a class that does not exist and could not
+run. Both have since been **rewritten against §3** (see §9). They stay registered `default: false`
+until a live render validates them.
 
 ## 6. The prompt upsampler is not optional ✅
 
@@ -131,26 +130,80 @@ upsampler weights live in the repo we already declare, so this is a manifest ent
 dependency. Decision needed: run PUP on the pod (faithful) vs the orchestrator upsampler (cheap) —
 recorded as an open item rather than assumed.
 
-## 7. Still to confirm from a pod ⚠️
+## 7. Verification status ⚠️
 
-Exact **input names** for the three nodes whose widget order I can see but whose schemas I cannot:
-`ReferenceMultiLatent` (`resize`, `1.0`), `ModelSamplingFlux` (`2.77259`, `2.77259`, `1024`, `1024`),
-`CreateBoundingBoxes` (`width`, `height`, `boxes_json`, `…`). Also the practical reference cap: the
-model takes **up to 10** references while this template wires **4** — how many `images.imageN` slots
-`ReferenceMultiLatent` actually exposes is a `/object_info` question.
+§3 and §4 were established by **cloning ComfyUI and reading its source**, which is stronger evidence
+than documentation and settled the questions that previously needed a pod:
 
-`node_contract_status` answers all of it in one call on a booted flux3 pod, which is exactly what it
-was built for. **Do not hand-write the rewritten pipelines' input names before that dump** — that is
-the mistake that produced the current broken graphs.
+| Question | Answer | Source of truth |
+|---|---|---|
+| `ReferenceMultiLatent` input names | `positive`, `negative`, `vae`, `resolution` (+ `resolution.megapixels`), `images.image0..N` | `finalize_prefix` joins a DynamicCombo's sub-inputs with `.` (`comfy_api/latest/_io.py`) |
+| How many references the node exposes | `images` is an Autogrow with `_MaxNames = 100`; the **model** cap of 10 is the binding constraint | `comfy_api/latest/_io.py` |
+| `ModelSamplingFlux` inputs | `model`, `max_shift`, `base_shift`, `width`, `height` | `comfy_extras/nodes_model_advanced.py` |
+| `ComfyMathExpression` | an `expression` widget plus `values.a` (an Autogrow child) | `comfy_extras/nodes_math.py` |
+| `PrimitiveFloat` | `value` | `comfy_extras/nodes_primitive.py` |
+
+Still genuinely open, and only a pod can close them:
+
+1. **The pod's ComfyUI version.** If it predates the FLUX.3 nodes, the graph fails at submit. This is
+   exactly what `node_contract_status` is for: `node_contract_dump(["ReferenceMultiLatent", …])` on a
+   booted flux3 pod checks the classes *and their input names* against the pod's own `/object_info`.
+2. **The bbox coordinate convention** (§4): ComfyUI's own chain divides by 1000, BFL's README says
+   0–1. That is a 1000× silent error. Only a render settles it — which is why boxes are opt-in, not
+   the default.
+3. **The experimental flags.** `CreateBoundingBoxes` and `Flux3LayoutPrompt` are `is_experimental` and
+   the former is canvas-first; enabling them on a headless pod is untested.
+4. **Whether the graph actually renders.** Contract correctness is not output correctness.
 
 ## 8. Character-sheet implications
 
-- The sheet is a **multi-reference generation** → §3's graph with the character's face/body/outfit
-  refs on `ReferenceMultiLatent.images.image0..N`, plus `CreateBoundingBoxes` for the panel layout.
-- Panel layout must be expressed as **normalised `[y_min, x_min, y_max, x_max]`** boxes (§4) — exactly
-  what the compiler should compute from the canvas geometry.
-- `<obj_N>` cites a box in the prompt; `<ref_image_N>` is not a thing in the graph (that was the
-  brief). Reference images are addressed positionally through the PUP's request text.
-- The cap of 10 is the *model's*; the template's 4 is the *node's*. **Confirm before designing a sheet
-  that assumes 10.**
+The sheet is a **multi-reference generation**: the character's face/body/outfit references go on
+`ReferenceMultiLatent.images.image0..N` (up to 10 — the *model's* cap; the node allows 99), and layout
+is carried in prose.
+
+Decisions taken, superseding the box-based sketch in the earlier draft:
+
+- **Layout is prose by default; boxes are opt-in.** That sidesteps both the unconfirmed 0–1000 unit
+  convention (§7.2) and the experimental node pair (§7.3), and matches every official template, which
+  ships `boxes_json` empty.
+- The sheet is **1536×864**: three full-body panels at 512×864 plus a head inset in the upper right.
+  The layout is a **parameter**, not hard-coded geometry.
+- References live at `outputs/<project>/characters/<char_id>/{face,body,outfits/}`, described by
+  **JSON sidecars** (not YAML) and read through the control plane rather than a shared input root.
+- The FLUX.3 sheet **replaces** `generate_character_portrait`; `ltx23_character_board` is retired
+  rather than migrated.
+
+If boxes are ever switched on, note that `<obj_N>` cites a box and that is a *different namespace*
+from reference images. Reference images are addressed positionally through the PUP's request text;
+`<ref_image_N>` is not a thing in the graph — that was the brief.
+
+## 9. The rewritten graphs
+
+Both pipelines are now authored against §3. They validate structurally: every node-map pointer
+resolves to a real node and a real input key, both are covered by `test_workflows.py`, and
+`test_flux3_keyframes.py` pins the contract details below so the fabricated spec cannot creep back in.
+
+**`flux3_keyframes_pipeline.json`** — 21 nodes, and **no custom node packs at all**:
+
+| Nodes | Role |
+|---|---|
+| 1–3 | `UNETLoader` (Klein int8 ConvRot) / `CLIPLoader(type="flux3")` (Qwen3-VL-4B) / `VAELoader` (Flux.2 VAE) |
+| 10, 13 | character reference → `ReferenceMultiLatent`, wired to the VAE (without it, references are silently ignored) |
+| 11–12 | positive / negative `CLIPTextEncode` |
+| 14–16 | `PrimitiveFloat` 16.0 → `ComfyMathExpression` `log(a)` → `ModelSamplingFlux` |
+| 17–19 | `EmptyFlux2LatentImage` → `RepeatLatentBatch` → `KSampler` (16 steps, cfg 1.0, euler/simple) |
+| 20–21 | `VAEDecode` → `SaveImage` (Start Frame) |
+| 30–34 | the End Frame branch, whose `images.image0` is the **generated** Start Frame (node 20) — the FLUX.3 equivalent of the Kontext anchor. Dropped entirely when a shot has no End Frame. |
+
+**`flux3_frame_repair_pipeline.json`** — 23 nodes. The Florence-2/SAM 2.1 mask front-end (1–7) is
+unchanged from the FLUX.1 repair; the diffusion core (8–20) is the same FLUX.3 chain with the raw frame
+as its reference. `ImageCompositeMasked` (21) scopes the change spatially — **not** the denoise value,
+because FLUX.3 Klein is an edit model at cfg 1.0 rather than a denoiser.
+
+Two deliberate omissions, recorded as open items rather than silent gaps: **PUP** (§6) and **layout
+boxes** (§7.2–7.3).
+
+Two silent-failure modes the graphs are shaped around, and which the tests pin: `ReferenceMultiLatent`
+ignores references when no VAE is connected, and omitting `ModelSamplingFlux` produces a wrong timestep
+shift with no error at all.
 
