@@ -158,6 +158,97 @@ def test_allocate_local_port_skips_ports_in_use(tmp_path: Path) -> None:
     # A role may reuse its own port when re-provisioning.
     assert svc.allocate_local_port(exclude_role="video-ltx25") == 8188
     # An explicit request is honoured when free.
+class _FakeGPUProvider:
+    """Provider double for factory_up: one cheap GPU, one pod, one SSH endpoint."""
+
+    async def find_best_gpu(self, gpu_filter: str, max_price_hr: float, min_vram_gb: int) -> dict:
+        return {
+            "id": "NVIDIA A40",
+            "displayName": "A40",
+            "memoryInGb": 48,
+            "effective_price": 0.59,
+        }
+
+    async def provision_pod(self, **kwargs: object) -> dict:
+        return {
+            "id": "pod_new",
+            "name": "nairobiwood-factory",
+            "costPerHr": 0.59,
+            "desiredStatus": "RUNNING",
+        }
+
+    async def wait_for_ssh_endpoint(self, pod_id: str) -> tuple[str, int]:
+        return ("198.51.100.9", 22033)
+
+
+class _RecordingTunnel:
+    """Tunnel double that records the local port it was asked to bind."""
+
+    instances: list[_RecordingTunnel] = []
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        key: Path,
+        local_port: int | None = None,
+        **kwargs: object,
+    ) -> None:
+        self.local_port = local_port
+        _RecordingTunnel.instances.append(self)
+
+    def start_tunnel(self) -> int:
+        return 4242
+
+    async def bootstrap_remote_host(self, infra_dir: Path, bootstrap_models: bool = True) -> None:
+        return None
+
+    async def wait_for_comfyui(self) -> None:
+        return None
+
+    @staticmethod
+    def stop_tunnel(pid: int | None) -> None:
+        return None
+
+    @staticmethod
+    def is_pid_alive(pid: int | None) -> bool:
+        return bool(pid)
+
+
+async def test_factory_up_binds_the_tunnel_to_the_port_it_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tunnel must bind the port that then gets recorded in the state.
+
+    allocate_local_port() gives every role its own tunnel port, and the ComfyUI client,
+    factory_attach and factory_resume all read that port back from the state. Binding
+    settings.comfy_local_port here instead left the tunnel on 8188 while the state said 8189, so
+    every client dialled a port with nothing listening on it.
+    """
+    ssh_key = tmp_path / "id_test"
+    ssh_key.write_text("PRIVATE", encoding="utf-8")
+    ssh_key.with_suffix(".pub").write_text("ssh-ed25519 AAAA test", encoding="utf-8")
+    settings = FactorySettings(
+        _env_file=None,
+        factory_data_dir=tmp_path / "factory",
+        cloud_provider="runpod",
+        runpod_api_key="rp_key",
+        ssh_key_path=ssh_key,
+    )
+    ensure_data_dirs(settings)
+    save_active_factory_state(_pod("video-ltx25", pod_id="pod_video"), settings)  # holds 8188
+    svc = FactoryService(settings=settings)
+    monkeypatch.setattr(svc, "_get_provider", lambda provider: _FakeGPUProvider())
+    monkeypatch.setattr("comfy_factory_mcp.service.SSHTunnelManager", _RecordingTunnel)
+    _RecordingTunnel.instances.clear()
+
+    result = await svc.factory_up(role="flux3", provider="runpod")
+
+    assert result["local_comfy_port"] == 8189  # 8188 is held by the existing role
+    assert [tunnel.local_port for tunnel in _RecordingTunnel.instances] == [8189]
+
+
+
     assert svc.allocate_local_port(8200) == 8200
 
 

@@ -670,7 +670,11 @@ class FactoryService:
             ssh_host,
             ssh_port,
             self.settings.resolved_ssh_key(),
-            local_port=self.settings.comfy_local_port,
+            # The allocated port, not the global default: allocate_local_port() gives every role its
+            # own tunnel port, and the ComfyUI client, factory_attach and factory_resume all read it
+            # back from the state. Binding the global port here left the two disagreeing (tunnel on
+            # 8188, everything else on 8189) as soon as any other role held the base port.
+            local_port=state.local_comfy_port,
         )
         tunnel_pid: int | None = None
         try:
