@@ -17,6 +17,8 @@ from comfy_factory_mcp.cloud_providers import (
 )
 from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs
 from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet
+from comfy_factory_mcp.service import FactoryService
+from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
 
 
 def _pod(role: str, engine: str = "ltx25", pod_id: str = "pod_1") -> ActiveFactoryState:
@@ -137,3 +139,66 @@ def test_corrupt_legacy_file_is_not_mistaken_for_a_fleet(tmp_path: Path) -> None
         assert "validation" in str(exc).lower() or "field required" in str(exc).lower()
     else:  # pragma: no cover - defensive
         raise AssertionError("a partial legacy state should not validate into a pod")
+
+
+# --- 2b: per-role ports, clients and tunnels -------------------------------------------------
+
+
+def test_allocate_local_port_skips_ports_in_use(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    svc = FactoryService(settings=settings)
+    assert svc.allocate_local_port() == 8188
+
+    save_active_factory_state(_pod("video-ltx25", pod_id="pod_video"), settings)
+    # 8188 is taken by the video pod, so the next role is pushed to 8189.
+    assert svc.allocate_local_port() == 8189
+    # A role may reuse its own port when re-provisioning.
+    assert svc.allocate_local_port(exclude_role="video-ltx25") == 8188
+    # An explicit request is honoured when free.
+    assert svc.allocate_local_port(8200) == 8200
+
+
+def test_per_role_clients_and_tunnels_use_each_pods_port(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    video = _pod("video-ltx25", pod_id="pod_video")
+    video.local_comfy_port = 8188
+    keyframes = _pod("keyframes", engine="ltx23", pod_id="pod_kf")
+    keyframes.local_comfy_port = 8189
+    fleet = ActiveFleet()
+    fleet.upsert(video)
+    fleet.upsert(keyframes)
+    save_active_fleet(fleet, settings)
+
+    svc = FactoryService(settings=settings)
+    assert svc._comfy_for_role("keyframes").base_url.endswith(":8189")
+    assert svc._comfy_for_role("video-ltx25").base_url.endswith(":8188")
+    # role=None resolves to the primary pod (a video role wins).
+    assert svc._comfy_for_role(None).base_url.endswith(":8188")
+
+    tunnel = svc._tunnel_for_role("keyframes")
+    assert tunnel is not None
+    assert tunnel.local_port == 8189
+    assert tunnel.ssh_port == keyframes.ssh_port
+    assert svc._tunnel_for_role("does-not-exist") is None
+
+
+async def test_factory_status_reports_the_fleet(tmp_path: Path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("video-ltx25", pod_id="pod_video"))
+    fleet.upsert(_pod("keyframes", engine="ltx23", pod_id="pod_kf"))
+    save_active_fleet(fleet, settings)
+
+    # No live tunnels in a test, so reachability stays False without touching the network.
+    monkeypatch.setattr(SSHTunnelManager, "is_pid_alive", staticmethod(lambda pid: False))
+    svc = FactoryService(settings=settings)
+    status = await svc.factory_status()
+
+    assert status["active"] is True
+    assert status["fleet_size"] == 2
+    assert {pod["role"] for pod in status["fleet"]} == {"video-ltx25", "keyframes"}
+    # The single-pod compat keys still describe the primary (video) pod.
+    assert status["role"] == "video-ltx25"
+    assert status["pod_id"] == "pod_video"
+    assert status["comfy_reachable"] is False
+    assert status["comfy_url"].endswith(":8188")

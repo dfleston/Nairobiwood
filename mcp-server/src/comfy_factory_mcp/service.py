@@ -20,13 +20,16 @@ from comfy_factory_mcp.cloud_providers import (
     VastAIProvider,
     clear_active_factory_state,
     load_active_factory_state,
+    load_active_fleet,
+    remove_fleet_role,
     save_active_factory_state,
+    save_active_fleet,
 )
 from comfy_factory_mcp.comfy_client import ComfyUIClient
 from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs, resolve_safe_path
 from comfy_factory_mcp.lora_compat import inspect_lora_architecture
 from comfy_factory_mcp.lora_trainer import LoRATrainer
-from comfy_factory_mcp.models import ActiveFactoryState, ShotManifest
+from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet, ShotManifest
 from comfy_factory_mcp.qa_metrics import extract_single_frame, probe_media_info
 from comfy_factory_mcp.shot_director import ShotDirector
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
@@ -61,7 +64,22 @@ class FactoryService:
         self._idle_monitor_task: asyncio.Task[None] | None = None
 
     def _active_tunnel(self) -> SSHTunnelManager | None:
-        state = load_active_factory_state(self.settings)
+        return self._tunnel_for_role(None)
+
+    def _fleet(self) -> ActiveFleet | None:
+        """The tracked fleet, or None when no pod is active."""
+        return load_active_fleet(self.settings)
+
+    def _state_for_role(self, role: str | None = None) -> ActiveFactoryState | None:
+        """The tracked pod for ``role``; the primary pod when ``role`` is None."""
+        fleet = self._fleet()
+        if fleet is None:
+            return None
+        return fleet.primary() if role is None else fleet.get(role)
+
+    def _tunnel_for_role(self, role: str | None = None) -> SSHTunnelManager | None:
+        """An SSH tunnel to a role's pod (the primary pod when ``role`` is None)."""
+        state = self._state_for_role(role)
         if state is None:
             return None
         return SSHTunnelManager(
@@ -70,6 +88,32 @@ class FactoryService:
             self.settings.resolved_ssh_key(),
             local_port=state.local_comfy_port,
         )
+
+    def _comfy_for_role(self, role: str | None = None) -> ComfyUIClient:
+        """A ComfyUI client bound to a role's tunnel port (the primary pod when ``role`` is None)."""
+        state = self._state_for_role(role)
+        port = state.local_comfy_port if state is not None else self.settings.comfy_local_port
+        return ComfyUIClient(
+            self.settings.resolved_workflows_dir(),
+            base_url=f"http://127.0.0.1:{port}",
+        )
+
+    def allocate_local_port(self, requested: int | None = None, *, exclude_role: str | None = None) -> int:
+        """First free local tunnel port at or above the base, skipping ports already in use.
+
+        Each role pod needs its own localhost port; the allocated port is persisted on the pod so a
+        later resume reuses it.
+        """
+        fleet = self._fleet()
+        used = {
+            pod.local_comfy_port
+            for role, pod in (fleet.pods.items() if fleet is not None else [])
+            if role != exclude_role
+        }
+        port = int(requested or self.settings.comfy_local_port)
+        while port in used:
+            port += 1
+        return port
 
     def _director(self) -> ShotDirector:
         return ShotDirector(self.settings, self.comfy, tunnel=self._active_tunnel())
@@ -214,34 +258,61 @@ class FactoryService:
             write_aitoolkit_config=write_aitoolkit_config,
         )
 
-    async def factory_status(self) -> dict[str, Any]:
-        state = load_active_factory_state(self.settings)
-        if state is None:
-            return {"active": False, "provider": self.settings.cloud_provider, "comfy_url": None}
+    async def _pod_status(self, role: str, state: ActiveFactoryState) -> dict[str, Any]:
+        """Tunnel health + ComfyUI reachability for one tracked pod."""
         tunnel_alive = SSHTunnelManager.is_pid_alive(state.tunnel_pid)
-        comfy_stats: dict[str, Any] | None = None
+        reachable = False
         if tunnel_alive:
             try:
-                comfy_stats = await self.comfy.system_stats()
+                reachable = await self._comfy_for_role(role).system_stats() is not None
             except Exception:  # noqa: BLE001
-                comfy_stats = None
+                reachable = False
         return {
-            "active": True,
-            "provider": state.provider,
+            "role": role,
             "engine": state.engine,
             "pod_id": state.pod_id,
             "gpu_name": state.gpu_name,
             "vram_gb": state.vram_gb,
             "hourly_rate_usd": state.hourly_rate_usd,
-            "ssh_host": state.ssh_host,
-            "ssh_port": state.ssh_port,
-            "tunnel_alive": tunnel_alive,
-            "comfy_reachable": comfy_stats is not None,
+            "local_comfy_port": state.local_comfy_port,
             "comfy_url": f"http://127.0.0.1:{state.local_comfy_port}",
-            "network_volume_id": state.network_volume_id,
+            "tunnel_alive": tunnel_alive,
+            "comfy_reachable": reachable,
             "paused": state.paused,
-            "prompt_enhance": state.prompt_enhance,
-            "prompt_enhance_backend": state.prompt_enhance_backend,
+        }
+
+    async def factory_status(self) -> dict[str, Any]:
+        fleet = self._fleet()
+        if fleet is None or not fleet.pods:
+            return {"active": False, "provider": self.settings.cloud_provider, "comfy_url": None}
+        pods = [await self._pod_status(role, pod) for role, pod in fleet.pods.items()]
+        primary = fleet.primary()
+        primary_role = fleet.primary_role()
+        if primary is None:  # pragma: no cover - a non-empty fleet always has a primary
+            return {"active": False, "provider": self.settings.cloud_provider, "comfy_url": None}
+        primary_pod = next((p for p in pods if p["role"] == primary_role), pods[0])
+        # Single-pod keys are preserved (the primary pod) so existing callers keep working; the
+        # `fleet` list is the multi-pod view.
+        return {
+            "active": True,
+            "provider": primary.provider,
+            "engine": primary.engine,
+            "role": primary_role,
+            "pod_id": primary.pod_id,
+            "gpu_name": primary.gpu_name,
+            "vram_gb": primary.vram_gb,
+            "hourly_rate_usd": primary.hourly_rate_usd,
+            "ssh_host": primary.ssh_host,
+            "ssh_port": primary.ssh_port,
+            "tunnel_alive": primary_pod["tunnel_alive"],
+            "comfy_reachable": primary_pod["comfy_reachable"],
+            "comfy_url": primary_pod["comfy_url"],
+            "network_volume_id": primary.network_volume_id,
+            "paused": primary.paused,
+            "prompt_enhance": primary.prompt_enhance,
+            "prompt_enhance_backend": primary.prompt_enhance_backend,
+            "fleet_size": len(pods),
+            "fleet": pods,
         }
 
     async def factory_up(
