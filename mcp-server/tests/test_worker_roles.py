@@ -173,6 +173,28 @@ def test_every_manifest_and_dockerfile_exists() -> None:
         )
 
 
+def test_role_dockerfiles_clone_comfyui_before_using_its_subdirectories() -> None:
+    """`WORKDIR` creates the directory it names, so a node-pack step placed before the ComfyUI clone
+    makes the clone itself fail with "destination path already exists and is not an empty directory".
+
+    That is not hypothetical: it is how the flux3 image silently failed to publish for three commits,
+    which is only visible in CI (nothing local builds these images). A role that does not clone
+    ComfyUI itself - one built on a base image that already has it - is out of scope.
+    """
+    clone_marker = "git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git"
+    workdir_marker = "WORKDIR /opt/ComfyUI/custom_nodes"
+    for role in wr.load_all_roles().values():
+        dockerfile = (REPO_ROOT / role.dockerfile).read_text(encoding="utf-8")
+        clone_at = dockerfile.find(clone_marker)
+        workdir_at = dockerfile.find(workdir_marker)
+        if clone_at == -1 or workdir_at == -1:
+            continue
+        assert workdir_at > clone_at, (
+            f"{role.role}: '{workdir_marker}' appears before the ComfyUI clone, which creates "
+            "/opt/ComfyUI and makes the clone fail"
+        )
+
+
 def _write_role(tmp_path: Path, name: str, manifest: dict) -> Path:
     role_dir = tmp_path / name
     role_dir.mkdir(parents=True)

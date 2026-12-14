@@ -58,8 +58,20 @@ RUN python3 -m pip install --upgrade pip && \
       scipy \
       "numpy<2"
 
+# 4. Patch PyTorch 2.6 schema inference for Python 3.10 typing (PEP 585/604)
+COPY patch_torch_schema.py /opt/patch_torch_schema.py
+RUN python3 /opt/patch_torch_schema.py
+
+# 5. Clone ComfyUI & install dependencies (FLUX.3 nodes are native; no wrapper pack needed)
+WORKDIR /opt
+RUN git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git /opt/ComfyUI && \
+    cd /opt/ComfyUI && \
+    python3 -m pip install -r requirements.txt
+
 # 6. Node packs for this role: KJNodes (mask/utility), VideoHelperSuite (video IO),
 #    Florence2 + SAM2 (the frame-repair mask front-end: phrase grounding -> segmentation).
+#    NOTE: this must stay AFTER the ComfyUI clone. WORKDIR creates the directory it names, so
+#    cloning /opt/ComfyUI after this step fails with "destination path already exists".
 WORKDIR /opt/ComfyUI/custom_nodes
 RUN git clone --depth 1 https://github.com/kijai/ComfyUI-KJNodes.git && \
     git clone --depth 1 https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git && \
@@ -97,13 +109,3 @@ RUN chmod +x /opt/nairobiwood/_bootstrap.sh /opt/nairobiwood/roles/_healthcheck.
 EXPOSE 22
 
 ENTRYPOINT ["/entrypoint.sh"]
-
-# 4. Patch PyTorch 2.6 schema inference for Python 3.10 typing (PEP 585/604)
-COPY patch_torch_schema.py /opt/patch_torch_schema.py
-RUN python3 /opt/patch_torch_schema.py
-
-# 5. Clone ComfyUI & install dependencies (FLUX.3 nodes are native; no wrapper pack needed)
-WORKDIR /opt
-RUN git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git /opt/ComfyUI && \
-    cd /opt/ComfyUI && \
-    python3 -m pip install -r requirements.txt
