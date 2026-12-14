@@ -188,6 +188,18 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         return json.dumps(await svc.fleet_status(), indent=2)
 
     @mcp.tool(
+        name="node_contract_status",
+        description=(
+            "Verify every registry workflow's node classes against the pod that owns it "
+            "(/object_info). Reports the classes a pod does not provide, which is how a renamed "
+            "custom node (FLUX.3 Klein, LTX IC-LoRA guide) surfaces before it fails a render. "
+            "Read-only."
+        ),
+    )
+    async def node_contract_status() -> str:
+        return json.dumps(await svc.node_contract_status(), indent=2)
+
+    @mcp.tool(
         name="factory_up",
         description=(
             "Provision a RunPod or Vast.ai GPU instance (>=48GB VRAM, SSH-only), bootstrap ComfyUI "

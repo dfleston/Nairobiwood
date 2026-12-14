@@ -113,6 +113,13 @@ class ComfyUIClient:
             resp.raise_for_status()
             return resp.json()
 
+    async def object_info(self) -> dict[str, Any]:
+        """The pod's registered node classes (``/object_info``), for the node-class contract check."""
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.get(f"{self.base_url}/object_info")
+            resp.raise_for_status()
+            return resp.json()
+
     async def free_vram(self, unload_models: bool = True, free_memory: bool = True) -> None:
         """Explicitly unload FLUX/SAM2/Wan models between heavy stages to avoid 48GB OOMs."""
         async with httpx.AsyncClient(timeout=15.0) as client:

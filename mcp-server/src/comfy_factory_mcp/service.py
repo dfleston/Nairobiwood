@@ -30,6 +30,7 @@ from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs, resolve_
 from comfy_factory_mcp.lora_compat import inspect_lora_architecture
 from comfy_factory_mcp.lora_trainer import LoRATrainer
 from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet, ShotManifest
+from comfy_factory_mcp.node_contract import check_workflow_node_contract
 from comfy_factory_mcp.qa_metrics import extract_single_frame, probe_media_info
 from comfy_factory_mcp.shot_director import ShotDirector
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
@@ -368,6 +369,61 @@ class FactoryService:
             "prompt_enhance_backend": primary.prompt_enhance_backend,
             "fleet_size": len(pods),
             "fleet": pods,
+        }
+
+    async def node_contract_status(self) -> dict[str, Any]:
+        """Check each registry workflow's node classes against the pod that owns it.
+
+        The FLUX.3 Klein graph and the LTX IC-LoRA union-control branch depend on custom-node class
+        names that BFL and Lightricks rename between releases, and a wrong name does not fail at load:
+        ComfyUI rejects the whole /prompt with "node does not exist", which reads like a mystery
+        render failure. This probes each live pod's /object_info once per role and reports, per
+        workflow, the classes the pod does not provide. Read-only.
+        """
+        fleet = self._fleet()
+        pods = fleet.pods if fleet is not None else {}
+
+        # Group the registry's workflows by owning role so each live pod is probed once.
+        by_role: dict[str, list[tuple[str, str]]] = {}
+        for spec in load_stages().values():
+            by_role.setdefault(spec.role, []).append((spec.id, spec.workflow))
+
+        rows: list[dict[str, Any]] = []
+        for role, entries in sorted(by_role.items()):
+            info: dict[str, Any] | None = None
+            probe_error: str | None = None
+            if role in pods:
+                try:
+                    info = await self._comfy_for_role(role).object_info()
+                except Exception as exc:  # noqa: BLE001
+                    probe_error = str(exc)[:200]
+            for stage_id, workflow in entries:
+                row: dict[str, Any] = {
+                    "role": role,
+                    "stage_id": stage_id,
+                    "workflow": workflow,
+                    "pod_active": role in pods,
+                    "checked": info is not None,
+                    "missing": [],
+                }
+                if info is not None:
+                    path = self.settings.resolved_workflows_dir() / f"{workflow}_pipeline.json"
+                    row["missing"] = (
+                        check_workflow_node_contract(path, info)
+                        if path.exists()
+                        else [f"<workflow file {path.name} missing>"]
+                    )
+                elif probe_error is not None:
+                    row["error"] = probe_error
+                rows.append(row)
+
+        offenders = [row for row in rows if row["missing"]]
+        return {
+            "active": bool(pods),
+            "checked": sum(1 for row in rows if row["checked"]),
+            "workflows": rows,
+            "missing_any": bool(offenders),
+            "ok": bool(pods) and not offenders,
         }
 
     async def fleet_status(self) -> dict[str, Any]:
