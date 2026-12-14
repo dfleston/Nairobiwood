@@ -462,9 +462,23 @@ def test_wire_sheet_references_rejects_a_graph_without_the_reference_node() -> N
         ShotDirector._wire_sheet_references({"1": {"class_type": "UNETLoader"}}, ["a.png"])  # type: ignore[attr-defined]
 
 
-def test_wire_sheet_references_requires_at_least_one_reference() -> None:
-    with pytest.raises(ValueError, match="at least one reference"):
-        ShotDirector._wire_sheet_references(_sheet_graph(), [])  # type: ignore[attr-defined]
+def test_wire_sheet_references_bypasses_the_block_for_a_text_only_sheet() -> None:
+    """No references: the sampler reads the CLIP encodes directly and the reference nodes go.
+
+    `ReferenceMultiLatent` appends latents to *both* conditionings, so leaving it image-less would
+    make ComfyUI reject the prompt. Dropping it is what turns the same graph into a plain
+    text-to-image render.
+    """
+    graph = _sheet_graph()
+    ShotDirector._wire_sheet_references(graph, [])  # type: ignore[attr-defined]
+
+    assert "22" not in graph, "the reference block must be dropped"
+    assert "10" not in graph, "its LoadImage must go with it"
+    assert graph["28"]["inputs"]["positive"] == ["20", 0]
+    assert graph["28"]["inputs"]["negative"] == ["21", 0]
+    # The prompt nodes survive - they are the whole sheet now.
+    assert graph["20"]["class_type"] == "CLIPTextEncode"
+    assert graph["21"]["class_type"] == "CLIPTextEncode"
 
 
 async def test_dry_run_compiles_without_a_pod(tmp_path: Path) -> None:
@@ -494,12 +508,42 @@ async def test_dry_run_reports_a_missing_folder_rather_than_failing(tmp_path: Pa
     assert any("No character folder" in w for w in res["warnings"])
 
 
-async def test_render_requires_a_reference_because_the_graph_is_reference_driven(
+async def test_render_builds_a_text_only_sheet_from_the_sidecar_description(
     tmp_path: Path,
 ) -> None:
-    director, _, _ = _director(tmp_path, wired=True)
-    with pytest.raises(FileNotFoundError, match="reference-driven"):
-        await director.build_character_sheet(project_name="proj", char_id="char_elena")
+    """No photos is a legitimate state (a generated cast); the sidecar's description anchors it."""
+    director, comfy, tunnel = _director(tmp_path, wired=True)
+    char_dir = _char_dir(tmp_path)
+    char_dir.mkdir(parents=True, exist_ok=True)
+    (char_dir / "character.json").write_text(
+        json.dumps(
+            {
+                "char_id": "char_elena",
+                "name": "Elena Vance",
+                "appearance": "Late 30s, sharp grey eyes, dark auburn hair worn short.",
+                "wardrobe": "Charcoal tailored coat over a cream blouse.",
+                "references": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = await director.build_character_sheet(project_name="proj", char_id="char_elena")
+
+    assert res["status"] == "character_sheet_ready"
+    assert res["reference_count"] == 0
+    assert "Elena Vance" in res["prompt"]
+    assert "Charcoal tailored coat over a cream blouse." in res["prompt"]
+    assert not comfy.uploaded, "a text-only sheet has nothing to upload"
+
+    graph = comfy.queued[0]
+    assert "22" not in graph and "10" not in graph
+    assert graph["28"]["inputs"]["positive"] == ["20", 0]
+    assert graph["28"]["inputs"]["negative"] == ["21", 0]
+    assert graph["20"]["inputs"]["text"] == res["prompt"]
+    # The quality drop is reported, not hidden.
+    assert any("anchored by the written description" in w for w in res["warnings"])
+    assert tunnel.downloads and tunnel.purged
 
 
 async def test_render_wires_the_graph_and_downloads_the_sheet(tmp_path: Path) -> None:

@@ -954,13 +954,15 @@ class ShotDirector:
             ),
             None,
         )
-        if ref_node is None:
+        if ref_node is None and uploaded:
             raise KeyError(
                 "The character-sheet graph has no ReferenceMultiLatent node, so references cannot "
                 "be attached. Re-check workflows/flux3_character_sheet_pipeline.json."
             )
         if not uploaded:
-            raise ValueError("A character sheet needs at least one reference image.")
+            # Text-only sheet: route the sampler straight at the CLIP encodes.
+            ShotDirector._bypass_reference_block(patched, ref_node)
+            return
 
         for index, name in enumerate(uploaded):
             node_id = str(10 + index)
@@ -976,6 +978,56 @@ class ShotDirector:
                     },
                 }
             patched[ref_node]["inputs"][f"images.image{index}"] = [node_id, 0]
+
+    @staticmethod
+    def _bypass_reference_block(patched: dict[str, Any], ref_node: str | None) -> None:
+        """Feed the sampler straight from the CLIP encodes and drop the reference nodes.
+
+        ``ReferenceMultiLatent`` appends reference latents to *both* conditionings, so a text-only
+        sheet cannot just leave it without images - ComfyUI would reject the prompt. Repointing the
+        sampler's positive/negative at the prompt nodes is what turns the same graph into a plain
+        text-to-image render, keeping one graph for both cases.
+
+        The consumer is found by its links rather than by id, and only the ``LoadImage`` nodes the
+        reference block actually consumed are removed, so a graph that grows another image input keeps
+        it.
+        """
+        if ref_node is None:
+            return
+        ref_inputs = patched.get(ref_node, {}).get("inputs") or {}
+        positive = ref_inputs.get("positive")
+        negative = ref_inputs.get("negative")
+        if positive is None or negative is None:
+            raise KeyError(
+                "The reference node has no positive/negative conditioning to fall back to, so a "
+                "text-only sheet cannot be built from this graph."
+            )
+
+        rewired = 0
+        for node in patched.values():
+            inputs = node.get("inputs") or {}
+            if inputs.get("positive") == [ref_node, 0]:
+                inputs["positive"] = positive
+                rewired += 1
+            if inputs.get("negative") == [ref_node, 1]:
+                inputs["negative"] = negative
+                rewired += 1
+        if not rewired:
+            raise KeyError(
+                f"Nothing consumes node {ref_node}'s conditioning, so dropping the reference block "
+                "would leave the sampler unwired. Re-check the character-sheet graph."
+            )
+
+        # Drop the references themselves: the node first, then the LoadImages only it consumed.
+        consumed = [
+            str(value[0])
+            for key, value in ref_inputs.items()
+            if key.startswith("images.image") and isinstance(value, list) and len(value) == 2
+        ]
+        del patched[ref_node]
+        for node_id in consumed:
+            if patched.get(node_id, {}).get("class_type") == "LoadImage":
+                del patched[node_id]
 
     def _character_bible_text(self, project_name: str, char_id: str) -> dict[str, str]:
         """Read a character's display name, appearance and wardrobe from the project bible.
@@ -1048,10 +1100,13 @@ class ShotDirector:
             }
 
         if not plan.references:
-            raise FileNotFoundError(
-                f"No reference images for '{char_id}' under {char_dir}. The FLUX.3 sheet graph is "
-                "reference-driven, so it needs at least one: add face/ (and ideally body/ and "
-                "outfits/) images, or write a character.json sidecar listing them."
+            # A text-only sheet is legitimate - a generated cast has no photos yet - but it is a real
+            # quality drop, so it is reported rather than silent. The compiler already wrote the
+            # description-anchored variant of the prompt; the executor bypasses the reference block.
+            warnings.append(
+                f"No reference images for '{char_id}' under {char_dir}: the sheet is anchored by the "
+                "written description alone and will drift more between panels. Add face/ and body/ "
+                "images (or list them in character.json) to anchor it."
             )
 
         workflow_stem = self.stage_workflow("character_sheet", stage_id=sheet_stage_id)
@@ -1067,20 +1122,24 @@ class ShotDirector:
                 for ref in plan.references
             ]
             workflow, node_map = comfy.load_workflow_and_map(workflow_stem)
+            # `character_ref_image` targets the LoadImage the reference block consumes, so it is only
+            # set when there is a reference: a text-only sheet bypasses that block entirely.
+            patch_params: dict[str, Any] = {
+                "sheet_prompt": plan.prompt,
+                "negative_prompt": plan.negative_prompt,
+                "width": plan.width,
+                "height": plan.height,
+                "seed": seed,
+                "steps": 16,
+                "cfg": 1.0,
+                "output_prefix": f"scratch/{scratch_tag}/character_sheet",
+            }
+            if uploaded:
+                patch_params["character_ref_image"] = uploaded[0]
             patched = comfy.patch_workflow(
                 workflow,
                 node_map,
-                {
-                    "character_ref_image": uploaded[0],
-                    "sheet_prompt": plan.prompt,
-                    "negative_prompt": plan.negative_prompt,
-                    "width": plan.width,
-                    "height": plan.height,
-                    "seed": seed,
-                    "steps": 16,
-                    "cfg": 1.0,
-                    "output_prefix": f"scratch/{scratch_tag}/character_sheet",
-                },
+                patch_params,
                 # ModelSamplingFlux derives the timestep shift from the canvas and is a raw node
                 # rather than a semantic param, so its size is set alongside node 26's.
                 raw_overrides={("25", "width"): plan.width, ("25", "height"): plan.height},
