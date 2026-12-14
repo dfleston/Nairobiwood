@@ -42,7 +42,7 @@ from comfy_factory_mcp.qa_metrics import (
     slice_lossless_tail,
 )
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
-from comfy_factory_mcp.worker_roles import load_stages, resolve_workflow, role_for_stage
+from comfy_factory_mcp.worker_roles import load_stages, resolve_workflow, role_for_stage, stage_by_id
 
 
 def compute_wan_continuation_frames(remaining_frames: int) -> tuple[int, int]:
@@ -69,6 +69,9 @@ def compute_ltx_shot_frames(duration_sec: float, fps: int = 24) -> int:
 
 
 MAX_SHOT_LENGTH_BUFFER_SEC = 30.0
+
+# Which registry entry implements each keyframe implementation ("auto" = the registry default).
+_KEYFRAME_STAGE_IDS = {"flux1": "keyframes", "flux3": "flux3-keyframes"}
 
 
 def resolve_render_duration(
@@ -166,12 +169,16 @@ class ShotDirector:
 
     # --- Stage routing (registry -> workflow stem -> owning role -> that role's pod) ---------
 
-    def stage_workflow(self, stage: str, engine: str | None = None) -> str:
+    def stage_workflow(self, stage: str, engine: str | None = None, *, stage_id: str | None = None) -> str:
         """Resolve the workflow stem to run for a stage kind (+ optional engine).
 
         The registry (``workflows/_stages.json``) is the single source of truth for which
         pipeline implements a stage, so a rename or a role move never needs an edit here.
+        ``stage_id`` selects a specific implementation by name (e.g. ``flux3-keyframes``) when a
+        stage kind has more than one.
         """
+        if stage_id is not None:
+            return stage_by_id(stage_id).workflow
         return resolve_workflow(stage, engine)
 
     def role_for_workflow(self, workflow: str) -> str:
@@ -424,6 +431,77 @@ class ShotDirector:
                 return f"scratch/{cache_subdir}/{local_lora.name}"
         await pod.rsync_upload(local_lora, remote_dir)
         return f"scratch/{cache_subdir}/{local_lora.name}"
+
+    async def _patch_flux3_keyframes(
+        self,
+        *,
+        comfy: ComfyUIClient,
+        workflow: dict[str, Any],
+        node_map: dict[str, Any],
+        anchor_local: Path | None,
+        start_prompt: str,
+        end_prompt: str | None,
+        seed: int,
+        width: int,
+        height: int,
+        scratch_tag: str,
+    ) -> dict[str, Any]:
+        """Patch the FLUX.3 keyframe graph: reference image, bounding boxes, prompts, size, seeds.
+
+        FLUX.3 takes identity from multi-reference input rather than a character LoRA, so the
+        character reference is mandatory and the graph carries no LoRA node. The End Frame branch is
+        dropped entirely when the shot has no End Frame; otherwise node 30 already references the
+        generated Start Frame (node 24), which is the FLUX.3 equivalent of the FLUX.1 Kontext anchor.
+        """
+        if anchor_local is None or not anchor_local.is_file():
+            raise FileNotFoundError(
+                "The FLUX.3 keyframe graph is reference-driven: a character reference image "
+                "(master portrait or handoff frame) is required."
+            )
+        reference_rel = await comfy.upload_image(anchor_local, subfolder=f"scratch/{scratch_tag}")
+        boxes = [
+            {
+                "id": "char_0",
+                "ref_idx": 0,
+                "bbox": [0, 0, width, height],
+                "label": "the character",
+            }
+        ]
+        patched = comfy.patch_workflow(
+            workflow,
+            node_map,
+            {
+                "character_ref_image": reference_rel,
+                "width": width,
+                "height": height,
+                "bounding_boxes": json.dumps(boxes),
+                "start_prompt": start_prompt,
+                "end_prompt": end_prompt or start_prompt,
+                "steps": 16,
+                "cfg": 1.0,
+                "start_seed": seed,
+                "end_seed": seed + 1,
+                "start_prefix": f"scratch/{scratch_tag}/start_frame",
+                "end_prefix": f"scratch/{scratch_tag}/end_frame",
+            },
+        )
+        # The latent nodes are raw, not semantic params, so set their canvas directly.
+        for latent_nid in ("22", "31"):
+            node = patched.get(latent_nid)
+            if isinstance(node, dict):
+                node["inputs"]["width"] = width
+                node["inputs"]["height"] = height
+        # No prop reference is staged yet, so drop node 11 and its ref_image_1 wiring rather than
+        # leaving the graph loading a placeholder image.
+        patched.pop("11", None)
+        for enc_nid in ("21", "30"):
+            node = patched.get(enc_nid)
+            if isinstance(node, dict):
+                node["inputs"].pop("ref_image_1", None)
+        if not end_prompt:
+            for end_nid in ("30", "31", "32", "33", "34"):
+                patched.pop(end_nid, None)
+        return patched
 
     @staticmethod
     def _bypass_missing_flux_lora_keyframes(patched: dict[str, Any], lora_rel: str) -> None:
@@ -807,8 +885,14 @@ class ShotDirector:
         width: int = 1280,
         height: int = 720,
         last_frame_handoff_shot_id: str | None = None,
+        keyframe_impl: Literal["auto", "flux1", "flux3"] = "auto",
     ) -> ShotManifest:
-        """Generate Start Frame (and optional Kontext-anchored End Frame) for pre-render review."""
+        """Generate Start Frame (and optional Kontext-anchored End Frame) for pre-render review.
+
+        ``keyframe_impl`` selects which registered implementation runs: ``auto`` follows the
+        registry's default for the keyframe stage (FLUX.1 today), ``flux1``/``flux3`` pin one
+        explicitly. The FLUX.3 graph is reference-driven and needs a character reference image.
+        """
         sdir = self.shot_dir(project_name, shot_id)
         kf_dir = sdir / "keyframes"
         kf_dir.mkdir(parents=True, exist_ok=True)
@@ -825,7 +909,7 @@ class ShotDirector:
             if cand.exists():
                 anchor_local = cand
 
-        workflow_stem = self.stage_workflow("keyframes")
+        workflow_stem = self.stage_workflow("keyframes", stage_id=_KEYFRAME_STAGE_IDS.get(keyframe_impl))
         comfy = self.comfy_for(workflow_stem)
         tunnel = self.tunnel_for(workflow_stem)
         scratch_tag = f"kf_{project_name}_{shot_id}_{uuid.uuid4().hex[:6]}"
@@ -880,40 +964,67 @@ class ShotDirector:
                 )
                 keyframe_expansion = keyframe_expansion or end_expansion
             workflow, node_map = comfy.load_workflow_and_map(workflow_stem)
-            patched = comfy.patch_workflow(
-                workflow,
-                node_map,
-                {
-                    "character_flux_lora": lora_rel,
-                    "character_flux_lora_end": lora_rel,
-                    "lora_strength": lora_strength,
-                    "lora_strength_clip": lora_strength,
-                    "lora_strength_end": lora_strength,
-                    "start_prompt": start_prompt,
-                    "end_prompt": end_prompt or start_prompt,
-                    "negative_prompt": negative_prompt,
-                    "width": width,
-                    "height": height,
-                    "start_seed": seed,
-                    "end_seed": seed + 1,
-                    "start_prefix": f"scratch/{scratch_tag}/start_frame",
-                    "end_prefix": f"scratch/{scratch_tag}/end_frame",
-                },
-            )
-            if not end_prompt:
-                for end_nid in ("12", "13", "14", "15", "16", "17", "18", "19", "20", "901"):
-                    patched.pop(end_nid, None)
-            self._bypass_missing_flux_lora_keyframes(patched, lora_rel)
-            if "missing_" in lora_rel and anchor_local is not None and anchor_local.is_file() and not last_frame_handoff_shot_id:
-                anchor_rel = await comfy.upload_image(anchor_local, subfolder=f"scratch/{scratch_tag}")
-                patched["1"]["inputs"]["unet_name"] = "flux1-kontext-dev-fp8.safetensors"
-                patched["1"]["inputs"]["weight_dtype"] = "default"
-                patched["21"] = {"class_type": "LoadImage", "inputs": {"image": anchor_rel}}
-                patched["22"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["21", 0], "vae": ["3", 0]}}
-                patched["23"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["5", 0], "latent": ["22", 0]}}
-                if "6" in patched:
-                    patched["6"]["inputs"]["conditioning"] = ["23", 0]
-                    patched["6"]["inputs"]["guidance"] = 2.6
+            if workflow_stem == "flux3_keyframes":
+                patched = await self._patch_flux3_keyframes(
+                    comfy=comfy,
+                    workflow=workflow,
+                    node_map=node_map,
+                    anchor_local=anchor_local,
+                    start_prompt=start_prompt,
+                    end_prompt=end_prompt,
+                    seed=seed,
+                    width=width,
+                    height=height,
+                    scratch_tag=scratch_tag,
+                )
+            else:
+                patched = comfy.patch_workflow(
+                    workflow,
+                    node_map,
+                    {
+                        "character_flux_lora": lora_rel,
+                        "character_flux_lora_end": lora_rel,
+                        "lora_strength": lora_strength,
+                        "lora_strength_clip": lora_strength,
+                        "lora_strength_end": lora_strength,
+                        "start_prompt": start_prompt,
+                        "end_prompt": end_prompt or start_prompt,
+                        "negative_prompt": negative_prompt,
+                        "width": width,
+                        "height": height,
+                        "start_seed": seed,
+                        "end_seed": seed + 1,
+                        "start_prefix": f"scratch/{scratch_tag}/start_frame",
+                        "end_prefix": f"scratch/{scratch_tag}/end_frame",
+                    },
+                )
+                if not end_prompt:
+                    for end_nid in ("12", "13", "14", "15", "16", "17", "18", "19", "20", "901"):
+                        patched.pop(end_nid, None)
+                self._bypass_missing_flux_lora_keyframes(patched, lora_rel)
+                if (
+                    "missing_" in lora_rel
+                    and anchor_local is not None
+                    and anchor_local.is_file()
+                    and not last_frame_handoff_shot_id
+                ):
+                    anchor_rel = await comfy.upload_image(
+                        anchor_local, subfolder=f"scratch/{scratch_tag}"
+                    )
+                    patched["1"]["inputs"]["unet_name"] = "flux1-kontext-dev-fp8.safetensors"
+                    patched["1"]["inputs"]["weight_dtype"] = "default"
+                    patched["21"] = {"class_type": "LoadImage", "inputs": {"image": anchor_rel}}
+                    patched["22"] = {
+                        "class_type": "VAEEncode",
+                        "inputs": {"pixels": ["21", 0], "vae": ["3", 0]},
+                    }
+                    patched["23"] = {
+                        "class_type": "ReferenceLatent",
+                        "inputs": {"conditioning": ["5", 0], "latent": ["22", 0]},
+                    }
+                    if "6" in patched:
+                        patched["6"]["inputs"]["conditioning"] = ["23", 0]
+                        patched["6"]["inputs"]["guidance"] = 2.6
             await comfy.queue_and_wait(patched)
             await comfy.free_vram()
 

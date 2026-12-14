@@ -423,6 +423,21 @@ def resolve_workflow(
     return resolve_stage(stage, engine, stages=stages).workflow
 
 
+def stage_by_id(stage_id: str, *, stages: dict[str, StageSpec] | None = None) -> StageSpec:
+    """Return a registry entry by its id - how an alternate implementation is selected.
+
+    A stage kind may have more than one implementation (the FLUX.1 and FLUX.3 keyframe graphs), so
+    ``resolve_stage`` returns the default and this returns a specific one by name.
+    """
+    resolved = stages if stages is not None else load_stages()
+    try:
+        return resolved[stage_id]
+    except KeyError as exc:
+        raise RoleManifestError(
+            f"No stage registry entry with id '{stage_id}'. Known: {sorted(resolved)}."
+        ) from exc
+
+
 def role_for_stage(
     stage: str,
     engine: str | None = None,
