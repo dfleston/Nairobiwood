@@ -17,7 +17,7 @@
     "ComfyUI-KJNodes",
     "ComfyUI-VideoHelperSuite",
     "ComfyUI-Florence2",
-    "ComfyUI-SAM2"
+    "ComfyUI-segment-anything-2"
   ],
   "launch_flags": ["--disable-metadata"],
   "healthcheck": "healthcheck.sh",

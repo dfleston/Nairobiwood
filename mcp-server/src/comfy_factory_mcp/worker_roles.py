@@ -27,6 +27,9 @@ VALID_ENGINES = frozenset({"wan22", "ltx23", "ltx25"})
 VALID_MODEL_FAMILIES = frozenset({"flux", "flux3", "wan22", "ltx23", "ltx25", "aux"})
 VALID_CAPABILITIES = frozenset({"infer", "train"})
 # Custom-node packs a role's image must contain for its declared workflows (see _contract.md §2).
+# Each name is the directory the role's Dockerfile clones, so the label tracks the upstream repo:
+# kijai renamed ComfyUI-SAM2 to ComfyUI-segment-anything-2 and the stale label kept a dead clone URL
+# out of sight, behind the build cache. infra/audit_clone_urls.py now checks these URLs in CI.
 VALID_NODE_PACKS = frozenset(
     {
         "ComfyUI-KJNodes",
@@ -35,7 +38,7 @@ VALID_NODE_PACKS = frozenset(
         "ComfyUI-LTXVideo",
         "ComfyUI-BFSNodes",
         "ComfyUI-Florence2",
-        "ComfyUI-SAM2",
+        "ComfyUI-segment-anything-2",
         "ComfyUI-MMAudio",
         "ComfyUI-Frame-Interpolation",
         "comfyui_controlnet_aux",

@@ -60,7 +60,7 @@ RUN git clone --depth 1 https://github.com/kijai/ComfyUI-WanVideoWrapper.git && 
     git clone --depth 1 https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git && \
     git clone --depth 1 https://github.com/Fannovel16/comfyui_controlnet_aux.git && \
     git clone --depth 1 https://github.com/kijai/ComfyUI-Florence2.git && \
-    git clone --depth 1 https://github.com/kijai/ComfyUI-SAM2.git && \
+    git clone --depth 1 https://github.com/kijai/ComfyUI-segment-anything-2.git && \
     git clone --depth 1 https://github.com/shmuelronen/ComfyUI-LatentSyncWrapper.git && \
     git clone --depth 1 https://github.com/kijai/ComfyUI-MMAudio.git && \
     git clone --depth 1 https://github.com/Fannovel16/ComfyUI-Frame-Interpolation.git && \

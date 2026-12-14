@@ -133,7 +133,7 @@ def test_flux3_role_serves_every_flux3_workflow() -> None:
     assert role.serves_engines == ()
     assert set(role.workflows) == {"flux3_keyframes", "flux3_frame_repair", "flux3_character_sheet"}
     # The mask front-end is unchanged, so the same node packs are needed.
-    assert {"ComfyUI-Florence2", "ComfyUI-SAM2"} <= set(role.node_packs)
+    assert {"ComfyUI-Florence2", "ComfyUI-segment-anything-2"} <= set(role.node_packs)
 
 
 def test_keyframes_role_follows_the_registry_default() -> None:
@@ -170,6 +170,21 @@ def test_every_manifest_and_dockerfile_exists() -> None:
         )
         assert (REPO_ROOT / role.dockerfile).exists(), (
             f"{role.role} references missing Dockerfile {role.dockerfile}"
+        )
+
+
+def test_every_publish_workflow_pre_flights_the_clone_urls() -> None:
+    """Each publish workflow must audit the clone URLs before starting the expensive build.
+
+    A dead node-pack repo otherwise fails 20 minutes into a build, and only in CI: nothing local
+    builds these images. `infra/audit_clone_urls.py` turns that into a few-second failure.
+    """
+    workflows = sorted((REPO_ROOT / ".github" / "workflows").glob("docker-publish*.yml"))
+    assert workflows, "no publish workflows found"
+    for workflow in workflows:
+        text = workflow.read_text(encoding="utf-8")
+        assert "infra/audit_clone_urls.py" in text, (
+            f"{workflow.name} does not run infra/audit_clone_urls.py before building"
         )
 
 

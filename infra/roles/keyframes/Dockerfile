@@ -73,7 +73,7 @@ WORKDIR /opt/ComfyUI/custom_nodes
 RUN git clone --depth 1 https://github.com/kijai/ComfyUI-KJNodes.git && \
     git clone --depth 1 https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git && \
     git clone --depth 1 https://github.com/kijai/ComfyUI-Florence2.git && \
-    git clone --depth 1 https://github.com/kijai/ComfyUI-SAM2.git && \
+    git clone --depth 1 https://github.com/kijai/ComfyUI-segment-anything-2.git && \
     for req in */requirements.txt; do \
       if [ -f "$req" ]; then python3 -m pip install -r "$req" || true; fi; \
     done

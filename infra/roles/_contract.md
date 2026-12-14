@@ -68,7 +68,7 @@ Every role directory `infra/roles/<role>/` contains a `role.json`:
 | `model_staging` | Fast local tier (local NVMe, `/mnt/nvme/models`) this role's own weights are promoted into. |
 | `staging_mode` | `copy` (default) \| `symlink` \| `off`. `copy` uses reflink when the filesystem allows it. |
 | `workflows` | Workflow stems (`workflows/<stem>_pipeline.json`) this worker executes. |
-| `node_packs` | Custom-node packs the role's image must contain for its declared workflows (see `VALID_NODE_PACKS`). |
+| `node_packs` | Custom-node packs the role's image must contain for its declared workflows (see `VALID_NODE_PACKS`). Each name is the directory the role's Dockerfile clones, so it tracks the upstream repo. |
 | `launch_flags` | Extra ComfyUI `main.py` flags (e.g. `--reserve-vram 14`). |
 | `healthcheck` | Healthcheck script name inside the role directory. |
 | `container_image_env` | `.env` key that overrides the container image for this role. |
@@ -77,6 +77,14 @@ Every role directory `infra/roles/<role>/` contains a `role.json`:
 The control plane loads and validates these in
 `mcp-server/src/comfy_factory_mcp/worker_roles.py`; `ROLE_BY_ENGINE` routes a requested video
 engine to the worker that serves it, and the `keyframes` role serves the keyframe stage.
+
+A pack's clone URL can rot without anyone noticing. `kijai/ComfyUI-SAM2` was deleted upstream, and
+three Dockerfiles went on cloning it — invisibly, because the publish workflows run with
+`cache-from: type=gha` and a clone layer that was cached from an earlier build never re-executes.
+It only surfaced when an unrelated edit invalidated the layer above it. `infra/audit_clone_urls.py`
+now resolves every clone URL in every Dockerfile as a pre-flight step in each publish workflow, so a
+dead repo fails the job in seconds instead of 20 minutes in. It is also why a pack's label is its
+cloned directory name: the two drift apart the moment a repo is renamed.
 
 ---
 

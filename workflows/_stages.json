@@ -36,7 +36,7 @@
       "role": "keyframes",
       "workflow": "flux_frame_repair",
       "engines": [],
-      "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-SAM2", "ComfyUI-KJNodes"],
+      "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-segment-anything-2", "ComfyUI-KJNodes"],
       "outputs": ["branches/<checkpoint>/frame_<K>_repaired.png"],
       "models_missing_acknowledged": [],
       "notes": "A FLUX workflow (renamed from wan22_frame_repair in A2) moved to the FLUX/keyframes role, which now stages Fill + Florence-2 + SAM 2.1 and ships the Florence-2/SAM 2.1 node packs (A3). `flux3-repair` is the FLUX.3 successor."
@@ -49,7 +49,7 @@
       "workflow": "flux3_frame_repair",
       "engines": [],
       "default": false,
-      "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-SAM2", "ComfyUI-KJNodes"],
+      "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-segment-anything-2", "ComfyUI-KJNodes"],
       "outputs": ["branches/<checkpoint>/frame_<K>_repaired.png"],
       "models_missing_acknowledged": [],
       "notes": "Keeps the identical Florence-2 + SAM 2.1 mask front-end and swaps the diffusion core to FLUX.3. NON-DEFAULT until a live render validates it. Authored against the verified contract in flux3_ground_truth.md; note that ImageCompositeMasked - not the denoise value - is what scopes the edit, because FLUX.3 Klein is an edit model at cfg 1.0 rather than a denoiser."

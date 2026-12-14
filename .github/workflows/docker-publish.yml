@@ -35,6 +35,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Pre-flight - node-pack clone URLs must still resolve
+        run: python3 infra/audit_clone_urls.py
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
