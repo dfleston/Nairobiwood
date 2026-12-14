@@ -17,6 +17,8 @@ from comfy_factory_mcp.character_folder import scan_character_folder
 from comfy_factory_mcp.character_sheet import plan_character_sheet
 from comfy_factory_mcp.comfy_client import ComfyUIClient
 from comfy_factory_mcp.config import FactorySettings, resolve_safe_path
+from comfy_factory_mcp.image_normalize import normalize_character_folder
+
 from comfy_factory_mcp.lora_compat import inspect_lora_architecture, validate_engine_lora_compatibility
 from comfy_factory_mcp.models import (
     BranchCheckpoint,
@@ -1018,6 +1020,10 @@ class ShotDirector:
         without touching a pod, which is the cheap way to check the prompt and the reference roles.
         """
         char_dir = self.project_dir(project_name) / "characters" / char_id
+        # Handing over a reference folder is this workflow's job, so this is where an iPhone's HEIC
+        # photos get normalized: the scanner only reads PNG/JPEG/WebP, and ComfyUI cannot decode HEIC
+        # at all, so an unconverted folder would look empty and the sheet would come back text-only.
+        converted = normalize_character_folder(char_dir)
         folder = scan_character_folder(char_dir, char_id=char_id)
         bible_text = self._character_bible_text(project_name, char_id)
 
@@ -1034,7 +1040,12 @@ class ShotDirector:
         warnings = [*folder.warnings, *plan.warnings]
 
         if dry_run:
-            return {"status": "character_sheet_planned", **plan.to_dict(), "warnings": warnings}
+            return {
+                "status": "character_sheet_planned",
+                **plan.to_dict(),
+                "converted_references": [str(path) for path in converted],
+                "warnings": warnings,
+            }
 
         if not plan.references:
             raise FileNotFoundError(
@@ -1088,6 +1099,7 @@ class ShotDirector:
             **plan.to_dict(),
             "seed": seed,
             "character_sheet_path": str(sheet_local),
+            "converted_references": [str(path) for path in converted],
             "warnings": warnings,
         }
 
