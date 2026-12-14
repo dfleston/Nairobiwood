@@ -1,0 +1,22 @@
+[
+  {
+    "id": "rife_426",
+    "repo_id": "VMTamashii/rife49",
+    "filename": "rife49.pth",
+    "target_subdir": "rife",
+    "target_filename": "rife426.pth",
+    "gated": false,
+    "category": "frame_interpolation",
+    "size_gb_est": 0.05
+  },
+  {
+    "id": "mmaudio_large_44k_v2",
+    "repo_id": "hkchengrex/MMAudio",
+    "filename": "weights/mmaudio_large_44k_v2.pth",
+    "target_subdir": "mmaudio",
+    "target_filename": "mmaudio_large_44k_v2.safetensors",
+    "gated": false,
+    "category": "audio_foley",
+    "size_gb_est": 4.1
+  }
+]

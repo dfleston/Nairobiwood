@@ -48,5 +48,35 @@
     "gated": false,
     "category": "vae",
     "size_gb_est": 0.34
+  },
+  {
+    "id": "flux1_fill_dev_fp8",
+    "repo_id": "1038lab/FLUX.1-Fill-dev_fp8",
+    "filename": "FLUX.1-Fill-dev_fp8.safetensors",
+    "target_subdir": "diffusion_models",
+    "target_filename": "flux1-fill-dev-fp8.safetensors",
+    "gated": false,
+    "category": "image_inpaint",
+    "size_gb_est": 11.9
+  },
+  {
+    "id": "florence2_large",
+    "repo_id": "microsoft/Florence-2-large",
+    "filename": "*",
+    "target_subdir": "LLM/Florence-2-large",
+    "target_filename": "",
+    "gated": false,
+    "category": "vision_grounding",
+    "size_gb_est": 1.6
+  },
+  {
+    "id": "sam2_1_hiera_large",
+    "repo_id": "facebook/sam2.1-hiera-large",
+    "filename": "sam2.1_hiera_large.pt",
+    "target_subdir": "sam2",
+    "target_filename": "sam2.1_hiera_large.safetensors",
+    "gated": false,
+    "category": "segmentation",
+    "size_gb_est": 0.9
   }
 ]

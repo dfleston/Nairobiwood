@@ -49,7 +49,7 @@
       "name": "Hero Dialogue & Joint Audio-Video (Default)",
       "video_engine": "ltx23",
       "pipeline": "ltx23_video_from_keyframes",
-      "keyframe_pipeline": "wan22_keyframes",
+      "keyframe_pipeline": "flux_keyframes",
       "required_lora_stages": [
         "flux",
         "ltx23"
@@ -64,7 +64,7 @@
       "name": "Precision Blocking / Start+End Frame Lock (LTX-2.3 FLF2V)",
       "video_engine": "ltx23",
       "pipeline": "ltx23_video_from_keyframes",
-      "keyframe_pipeline": "wan22_keyframes",
+      "keyframe_pipeline": "flux_keyframes",
       "required_lora_stages": [
         "flux",
         "ltx23"
@@ -82,7 +82,7 @@
       "name": "Hero Dialogue & Joint Audio-Video (LTX-2.5)",
       "video_engine": "ltx25",
       "pipeline": "ltx25_video_from_keyframes",
-      "keyframe_pipeline": "wan22_keyframes",
+      "keyframe_pipeline": "flux_keyframes",
       "required_lora_stages": [
         "flux",
         "ltx23"
@@ -97,7 +97,7 @@
       "name": "Precision Blocking / Dual Keyframe & DWPose (Wan 2.2 MoE)",
       "video_engine": "wan22",
       "pipeline": "wan22_video_from_keyframes",
-      "keyframe_pipeline": "wan22_keyframes",
+      "keyframe_pipeline": "flux_keyframes",
       "required_lora_stages": [
         "flux",
         "wan22_low_noise"
@@ -113,7 +113,7 @@
       "name": "Fast Animatic / Camera Blocking (LTX-2.3 8-Step Distill)",
       "video_engine": "ltx23",
       "pipeline": "ltx23_video_from_keyframes",
-      "keyframe_pipeline": "wan22_keyframes",
+      "keyframe_pipeline": "flux_keyframes",
       "required_lora_stages": [
         "flux"
       ],
@@ -127,7 +127,7 @@
       "name": "Zero-LoRA Secondary Cast / Character Turnaround Board",
       "video_engine": "ltx23",
       "pipeline": "ltx23_character_board_pipeline",
-      "keyframe_pipeline": "wan22_keyframes",
+      "keyframe_pipeline": "flux_keyframes",
       "required_lora_stages": [],
       "solo_board_lora": "Best_FaceID_CharacterSheet_v1.0_LoRA.safetensors",
       "use_fast_distill_lora": false,
@@ -140,9 +140,9 @@
       "name": "Pause-and-Pivot Frame Repair, Lip-Sync & Post-Export",
       "video_engine": "ltx23",
       "pipelines": [
-        "wan22_frame_repair",
+        "flux_frame_repair",
         "wan22_frame_continue",
-        "wan22_post_export"
+        "post_export"
       ],
       "required_lora_stages": [
         "flux"

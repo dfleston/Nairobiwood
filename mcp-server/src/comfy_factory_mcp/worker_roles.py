@@ -20,10 +20,26 @@ DEFAULT_ROLES_DIR = REPO_ROOT / "infra" / "roles"
 
 KEYFRAMES_ROLE = "keyframes"
 
-VALID_STAGES = frozenset({"keyframes", "video"})
+VALID_STAGES = frozenset({"keyframes", "video", "repair", "continue", "post"})
 VALID_ENGINES = frozenset({"wan22", "ltx23", "ltx25"})
-VALID_MODEL_FAMILIES = frozenset({"flux", "wan22", "ltx23", "ltx25"})
+VALID_MODEL_FAMILIES = frozenset({"flux", "flux3", "wan22", "ltx23", "ltx25", "aux"})
 VALID_CAPABILITIES = frozenset({"infer", "train"})
+# Custom-node packs a role's image must contain for its declared workflows (see _contract.md §2).
+VALID_NODE_PACKS = frozenset(
+    {
+        "ComfyUI-KJNodes",
+        "ComfyUI-VideoHelperSuite",
+        "ComfyUI-WanVideoWrapper",
+        "ComfyUI-LTXVideo",
+        "ComfyUI-BFSNodes",
+        "ComfyUI-Florence2",
+        "ComfyUI-SAM2",
+        "ComfyUI-MMAudio",
+        "ComfyUI-Frame-Interpolation",
+        "comfyui_controlnet_aux",
+        "ComfyUI-LatentSyncWrapper",
+    }
+)
 
 _REQUIRED_FIELDS = (
     "role",
@@ -38,6 +54,7 @@ _REQUIRED_FIELDS = (
     "models_manifest",
     "model_cache",
     "workflows",
+    "node_packs",
     "launch_flags",
     "healthcheck",
     "container_image_env",
@@ -65,6 +82,7 @@ class WorkerRole:
     models_manifest: str
     model_cache: str
     workflows: tuple[str, ...]
+    node_packs: tuple[str, ...]
     launch_flags: tuple[str, ...]
     healthcheck: str
     container_image_env: str
@@ -95,6 +113,7 @@ class WorkerRole:
             "models_manifest": self.models_manifest,
             "model_cache": self.model_cache,
             "workflows": list(self.workflows),
+            "node_packs": list(self.node_packs),
             "launch_flags": list(self.launch_flags),
             "healthcheck": self.healthcheck,
             "container_image_env": self.container_image_env,
@@ -177,6 +196,7 @@ def load_role(role_path: Path) -> WorkerRole:
         models_manifest=str(raw["models_manifest"]),
         model_cache=str(raw["model_cache"]),
         workflows=_as_str_tuple(raw["workflows"], "workflows", role_path),
+        node_packs=_as_str_tuple(raw["node_packs"], "node_packs", role_path),
         launch_flags=_as_str_tuple(raw["launch_flags"], "launch_flags", role_path),
         healthcheck=str(raw["healthcheck"]),
         container_image_env=str(raw["container_image_env"]),

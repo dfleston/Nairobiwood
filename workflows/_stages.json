@@ -1,35 +1,30 @@
 {
   "version": "1.0.0",
-  "_comment": "The stage registry: one entry per runnable pipeline, joining it to the worker role that owns it. This is the routing table the orchestrator should use instead of hard-coded workflow stems, and the input to the dependency test (mcp-server/tests/test_workflow_dependencies.py). A2 will correct the `role` fields and rename the misleadingly-prefixed workflows; A3 will empty every `models_missing_acknowledged` list by fixing the role manifests.",
+  "_comment": "The stage registry: one entry per runnable pipeline, joining it to the worker role that owns it (the routing table the orchestrator should use instead of hard-coded workflow stems, and the input to the dependency test in mcp-server/tests/test_workflow_dependencies.py). `node_packs_required` lists the custom-node packs the owning role's image must contain. `models_missing_acknowledged` are KNOWN GAPS to fix (they must shrink to empty); `models_optional` are models a stage references but that are legitimately not staged by default (opt-in capabilities).",
   "stages": [
     {
       "id": "keyframes",
       "label": "Keyframes - start frame (T2I) + Kontext-anchored end frame",
       "stage": "keyframes",
       "role": "keyframes",
-      "workflow": "wan22_keyframes",
+      "workflow": "flux_keyframes",
       "engines": [],
+      "node_packs_required": ["ComfyUI-KJNodes", "ComfyUI-VideoHelperSuite"],
       "outputs": ["keyframes/start_frame.png", "keyframes/end_frame.png"],
       "models_missing_acknowledged": [],
-      "notes": "A FLUX workflow despite the wan22_ prefix. Becomes flux3_keyframes when the FLUX.3 role lands (A2)."
+      "notes": "A FLUX.1 workflow (renamed from wan22_keyframes in A2). Becomes flux3_keyframes when the FLUX.3 role lands; the FLUX.1 set stays as the frozen legacy implementation."
     },
     {
       "id": "repair",
       "label": "Masked frame repair (Florence-2 phrase grounding -> SAM 2.1 -> Kontext/Fill inpaint)",
       "stage": "repair",
-      "role": "video-wan22",
-      "workflow": "wan22_frame_repair",
+      "role": "keyframes",
+      "workflow": "flux_frame_repair",
       "engines": [],
+      "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-SAM2", "ComfyUI-KJNodes"],
       "outputs": ["branches/<checkpoint>/frame_<K>_repaired.png"],
-      "models_missing_acknowledged": [
-        "ae.safetensors",
-        "clip_l.safetensors",
-        "flux1-fill-dev-fp8.safetensors",
-        "flux1-kontext-dev-fp8.safetensors",
-        "sam2.1_hiera_large.safetensors",
-        "t5xxl_fp8_e4m3fn.safetensors"
-      ],
-      "notes": "A FLUX workflow mis-owned by the Wan role (A2 moves it to the FLUX/keyframes role). All six models are missing from that role's manifest (A3)."
+      "models_missing_acknowledged": [],
+      "notes": "A FLUX workflow (renamed from wan22_frame_repair in A2) moved to the FLUX/keyframes role, which now stages Fill + Florence-2 + SAM 2.1 and ships the Florence-2/SAM 2.1 node packs (A3). FLUX.3 i2i/i2i_bbox will replace Kontext+Fill as the diffusion core, keeping the mask front-end."
     },
     {
       "id": "video-ltx25",
@@ -38,6 +33,12 @@
       "role": "video-ltx25",
       "workflow": "ltx25_video_from_keyframes",
       "engines": ["ltx25"],
+      "node_packs_required": [
+        "ComfyUI-LTXVideo",
+        "ComfyUI-KJNodes",
+        "ComfyUI-VideoHelperSuite",
+        "ComfyUI-BFSNodes"
+      ],
       "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
       "models_missing_acknowledged": [],
       "notes": "The default video stage. Native joint audio, so no separate foley pass is needed."
@@ -49,11 +50,15 @@
       "role": "video-ltx23",
       "workflow": "ltx23_video_from_keyframes",
       "engines": ["ltx23"],
-      "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
-      "models_missing_acknowledged": [
-        "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
+      "node_packs_required": [
+        "ComfyUI-LTXVideo",
+        "ComfyUI-KJNodes",
+        "ComfyUI-VideoHelperSuite"
       ],
-      "notes": "The optional IC-LoRA (structural/pose control) is referenced but staged nowhere; C1 wires it as an opt-in and A3 stages it."
+      "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
+      "models_missing_acknowledged": [],
+      "models_optional": ["ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"],
+      "notes": "The union-control IC-LoRA (structural/pose control, node 301) is an opt-in: the workflow bypasses it unless supplied, so it is not staged by default. C1 wires it as a loadable option."
     },
     {
       "id": "video-wan22",
@@ -62,9 +67,14 @@
       "role": "video-wan22",
       "workflow": "wan22_video_from_keyframes",
       "engines": ["wan22"],
+      "node_packs_required": [
+        "ComfyUI-WanVideoWrapper",
+        "ComfyUI-VideoHelperSuite",
+        "comfyui_controlnet_aux"
+      ],
       "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
-      "models_missing_acknowledged": ["depth_anything_v2_vitl.pth"],
-      "notes": "No native audio (needs the post stage). The depth checkpoint is only needed for the optional driving-video control path."
+      "models_missing_acknowledged": [],
+      "notes": "No native audio (needs the post stage). The depth checkpoint backs the optional driving-video control path and is now staged (A3)."
     },
     {
       "id": "continue",
@@ -73,23 +83,26 @@
       "role": "video-wan22",
       "workflow": "wan22_frame_continue",
       "engines": ["wan22"],
+      "node_packs_required": ["ComfyUI-WanVideoWrapper", "ComfyUI-VideoHelperSuite"],
       "outputs": ["branches/<branch>/<branch>_master.mkv", "branches/<branch>/<branch>_preview.mp4"],
       "models_missing_acknowledged": [],
-      "notes": "Has an LTX twin branch in continue_from_repaired_frame. The LatentSync lip-sync branch is being removed (C2); its weights are node-defaulted, not named here."
+      "notes": "Has an LTX twin branch in continue_from_repaired_frame. The LatentSync lip-sync branch is removed (C2); its weights are node-defaulted, not named here."
     },
     {
       "id": "post",
       "label": "Post - RIFE frame interpolation (+ MMAudio foley for engines without native audio)",
       "stage": "post",
-      "role": "video-wan22",
-      "workflow": "wan22_post_export",
+      "role": "post",
+      "workflow": "post_export",
       "engines": [],
-      "outputs": ["final_export.mp4"],
-      "models_missing_acknowledged": [
-        "mmaudio_large_44k_v2.safetensors",
-        "rife426.pth"
+      "node_packs_required": [
+        "ComfyUI-VideoHelperSuite",
+        "ComfyUI-Frame-Interpolation",
+        "ComfyUI-MMAudio"
       ],
-      "notes": "Model-agnostic. RIFE is still useful for LTX (24->48 fps); MMAudio is only needed for Wan. Both move to the new aux/post pod (A3)."
+      "outputs": ["final_export.mp4"],
+      "models_missing_acknowledged": [],
+      "notes": "Model-agnostic finishing (renamed from wan22_post_export in A2). Moved to the new `post` aux role, which needs only ~16 GB VRAM, so this stage runs on a cheap pod."
     },
     {
       "id": "character-board",
@@ -98,11 +111,15 @@
       "role": "video-ltx23",
       "workflow": "ltx23_character_board",
       "engines": [],
-      "outputs": ["<shot>_preview.mp4"],
-      "models_missing_acknowledged": [
-        "Best_FaceID_CharacterSheet_v1.0_LoRA.safetensors"
+      "node_packs_required": [
+        "ComfyUI-LTXVideo",
+        "ComfyUI-KJNodes",
+        "ComfyUI-VideoHelperSuite"
       ],
-      "notes": "The solo-board LoRA is referenced but staged nowhere (it is not in the legacy manifest either) - A3 stages it."
+      "outputs": ["<shot>_preview.mp4"],
+      "models_missing_acknowledged": [],
+      "models_optional": ["Best_FaceID_CharacterSheet_v1.0_LoRA.safetensors"],
+      "notes": "The solo-board LoRA is only used by the zero-LoRA secondary-cast objective, so it is an opt-in rather than a default manifest entry."
     }
   ]
 }

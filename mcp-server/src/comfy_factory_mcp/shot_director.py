@@ -639,7 +639,7 @@ class ShotDirector:
 
         try:
             lora_rel = await self._upload_character_lora(char_name, "flux", scratch_tag)
-            workflow, node_map = self.comfy.load_workflow_and_map("wan22_keyframes")
+            workflow, node_map = self.comfy.load_workflow_and_map("flux_keyframes")
             patched = self.comfy.patch_workflow(
                 workflow,
                 node_map,
@@ -771,7 +771,7 @@ class ShotDirector:
                     reference_images=kf_refs,
                 )
                 keyframe_expansion = keyframe_expansion or end_expansion
-            workflow, node_map = self.comfy.load_workflow_and_map("wan22_keyframes")
+            workflow, node_map = self.comfy.load_workflow_and_map("flux_keyframes")
             patched = self.comfy.patch_workflow(
                 workflow,
                 node_map,
@@ -907,7 +907,7 @@ class ShotDirector:
                     safe_mask = resolve_safe_path(mask_image_path, self.settings, must_exist=True)
                     await tunnel.rsync_upload(safe_mask, remote_renders)
                     mask_rel = f"scratch/{scratch_tag}/{safe_mask.name}"
-                wf, nm = self.comfy.load_workflow_and_map("wan22_frame_repair")
+                wf, nm = self.comfy.load_workflow_and_map("flux_frame_repair")
                 capped_fill = min(0.50, manifest.keyframes.lora_strength)
                 patched = self.comfy.patch_workflow(
                     wf,
@@ -947,7 +947,7 @@ class ShotDirector:
                 await self.comfy.queue_and_wait(patched)
                 await tunnel.rsync_download(f"{remote_renders}/kf_{which}*.png", target_path)
             else:
-                wf, nm = self.comfy.load_workflow_and_map("wan22_keyframes")
+                wf, nm = self.comfy.load_workflow_and_map("flux_keyframes")
                 patched = self.comfy.patch_workflow(
                     wf,
                     nm,
@@ -1531,7 +1531,7 @@ class ShotDirector:
                 await tunnel.rsync_upload(safe_mask, remote_renders)
                 mask_rel = f"scratch/{scratch_tag}/{safe_mask.name}"
 
-            wf, nm = self.comfy.load_workflow_and_map("wan22_frame_repair")
+            wf, nm = self.comfy.load_workflow_and_map("flux_frame_repair")
             patched = self.comfy.patch_workflow(
                 wf,
                 nm,
@@ -1966,7 +1966,7 @@ class ShotDirector:
                 try:
                     info = probe_media_info(raw_cut)
                     await self.tunnel.rsync_upload(raw_cut, remote_renders)
-                    wf, nm = self.comfy.load_workflow_and_map("wan22_post_export")
+                    wf, nm = self.comfy.load_workflow_and_map("post_export")
                     patched = self.comfy.patch_workflow(
                         wf,
                         nm,

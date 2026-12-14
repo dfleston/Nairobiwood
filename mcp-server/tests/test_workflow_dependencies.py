@@ -1,7 +1,7 @@
 """Workflow/role dependency integrity (A4).
 
 Guards against the class of breakage the role split introduced: a pipeline that references model
-files its owning role's manifest does not stage (``wan22_frame_repair`` and ``wan22_post_export``
+files its owning role's manifest does not stage (``flux_frame_repair`` and ``post_export``
 were silently unrunnable after the split).
 
 Each registry entry in ``workflows/_stages.json`` may acknowledge known gaps. The test fails when a
@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from comfy_factory_mcp.worker_roles import load_all_roles
+from comfy_factory_mcp.worker_roles import VALID_NODE_PACKS, load_all_roles
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / "workflows"
@@ -83,7 +83,7 @@ def test_every_stage_has_its_workflow_node_map_and_role() -> None:
 
 
 def test_pipeline_model_dependencies_resolve_in_the_owning_role() -> None:
-    """Every model a pipeline names is staged by its role, or explicitly acknowledged."""
+    """Every model a pipeline names is staged by its role, acknowledged, or declared optional."""
     roles = load_all_roles()
     problems: list[str] = []
     for stage in _stages():
@@ -91,20 +91,45 @@ def test_pipeline_model_dependencies_resolve_in_the_owning_role() -> None:
         refs = _referenced_models(WORKFLOWS / f"{stem}_pipeline.json")
         have = _manifest_filenames(roles[stage["role"]].models_manifest)
         acknowledged = set(stage.get("models_missing_acknowledged") or [])
+        optional = set(stage.get("models_optional") or [])
 
-        new_gaps = sorted(refs - have - acknowledged)
+        new_gaps = sorted(refs - have - acknowledged - optional)
         if new_gaps:
             problems.append(
                 f"{stem} (role {stage['role']}): unstaged {new_gaps} - add them to the role's "
                 "models manifest, or acknowledge them in workflows/_stages.json"
             )
-        stale = sorted((acknowledged & have) | (acknowledged - refs))
-        if stale:
+        fixed = sorted(acknowledged & have)
+        if fixed:
             problems.append(
-                f"{stem}: acknowledged but no longer missing (remove from "
-                f"models_missing_acknowledged): {stale}"
+                f"{stem}: acknowledged but now staged (remove from models_missing_acknowledged): {fixed}"
             )
+        staged_optional = sorted(optional & have)
+        if staged_optional:
+            problems.append(f"{stem}: optional but now staged (move out of models_optional): {staged_optional}")
+        unused_optional = sorted(optional - refs)
+        if unused_optional:
+            problems.append(f"{stem}: models_optional not referenced by the pipeline: {unused_optional}")
     assert not problems, "workflow dependency gaps:\n  " + "\n  ".join(problems)
+
+
+def test_stage_node_packs_are_provided_by_the_owning_role() -> None:
+    """The owning role's image must contain the custom-node packs its workflows need."""
+    roles = load_all_roles()
+    problems: list[str] = []
+    for stage in _stages():
+        required = set(stage.get("node_packs_required") or [])
+        provided = set(roles[stage["role"]].node_packs)
+        missing = sorted(required - provided)
+        if missing:
+            problems.append(
+                f"{stage['workflow']} (role {stage['role']}): image lacks {missing} - add them to "
+                "the role's node_packs and its Dockerfile"
+            )
+        unknown = sorted(required - VALID_NODE_PACKS)
+        if unknown:
+            problems.append(f"{stage['workflow']}: unknown node pack(s) {unknown}")
+    assert not problems, "node-pack gaps:\n  " + "\n  ".join(problems)
 
 
 def test_registry_entries_are_well_formed() -> None:
@@ -116,3 +141,4 @@ def test_registry_entries_are_well_formed() -> None:
         assert set(stage["engines"]) <= valid_engines, f"{ident}: unknown engine in {stage['engines']}"
         assert stage["outputs"], f"{ident}: no declared outputs"
         assert stage["label"], f"{ident}: no label"
+        assert stage.get("node_packs_required"), f"{ident}: no node_packs_required"

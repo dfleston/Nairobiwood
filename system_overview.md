@@ -379,13 +379,13 @@ names → `(node_id, input_key)`.
 
 | Pipeline | Purpose |
 | :--- | :--- |
-| `wan22_keyframes_pipeline.json` | FLUX.1-dev/Kontext Start (+End) keyframes & Master Portrait |
+| `flux_keyframes_pipeline.json` | FLUX.1-dev/Kontext Start (+End) keyframes & Master Portrait |
 | `ltx23_video_from_keyframes_pipeline.json` | LTX-2.3 joint AV, 2-stage, FLF2V guides, IC-LoRA |
 | `ltx23_character_board_pipeline.json` | 4-panel turnaround board → LTX-2.3 AV |
 | `wan22_video_from_keyframes_pipeline.json` | Wan 2.2 MoE I2V (dual expert, LightX2V, Fun-Control) |
-| `wan22_frame_repair_pipeline.json` | SAM2/Florence mask + Kontext/Fill frame repair |
+| `flux_frame_repair_pipeline.json` | SAM2/Florence mask + Kontext/Fill frame repair |
 | `wan22_frame_continue_pipeline.json` | Pause-and-Pivot continuation (carry/pivot/lipsync) |
-| `wan22_post_export_pipeline.json` | RIFE VFI + MMAudio foley + final export |
+| `post_export_pipeline.json` | RIFE VFI + MMAudio foley + final export |
 
 ### 7.4 Remote container lifecycle (`infra/`)
 
@@ -553,7 +553,7 @@ The repository **root** also contains scratch artifacts that are not part of the
 | File | Verdict |
 | :--- | :--- |
 | `check_assets.py`, `check_comfyui_models.py`, `check_comfyui_objects.py`, `check_vastai_pods.py` | Debug probes (drive `FactoryService` / `VastAIProvider` directly). Superseded by `list_local_assets` / `factory_status`. Ad-hoc. |
-| `create_flux_character_workflow.py`, `generate_characters_flux.py`, `simple_flux_character_gen.py`, `use_existing_flux_workflow.py`, `generate_dl_leinad_characters.py`, `generate_new_characters.py`, `import_project_and_generate.py`, `test_character_generation.py` | Early hand-rolled FLUX keyframe/portrait attempts — **all superseded** by `generate_character_portrait` / `generate_shot_keyframes` + the `wan22_keyframes` pipeline. Ad-hoc. |
+| `create_flux_character_workflow.py`, `generate_characters_flux.py`, `simple_flux_character_gen.py`, `use_existing_flux_workflow.py`, `generate_dl_leinad_characters.py`, `generate_new_characters.py`, `import_project_and_generate.py`, `test_character_generation.py` | Early hand-rolled FLUX keyframe/portrait attempts — **all superseded** by `generate_character_portrait` / `generate_shot_keyframes` + the `flux_keyframes` pipeline. Ad-hoc. |
 | `dl_leinad_project.json` | Sample project input (dup of `studio_generation/dl_leinad_story.json`). |
 | `full_model_test.sh`, `quota_and_stream_test.sh` | **Unrelated** to Nairobiwood: Vertex AI / Gemini quota diagnostics for `gen-lang-client-0911525967`. Ad-hoc; belongs to a different project. |
 | `main.py` | Higgsfield Seedance 2.5 SDK smoke test (alternative-backend probe). |

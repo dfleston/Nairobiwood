@@ -338,4 +338,4 @@ When moving from specification to implementation, execute in this order:
 2. **Session Init:** Run `factory_init` (e.g., `"1, A, A1, project=pilot, char=D_Leston, 5s"`) -> verify all 4 pre-flight gates pass -> provision `48 GB` GPU via `factory_up`.
 3. **Keyframing:** Generate Start Frame (`FLUX.1-dev` @ `0.85`) and End Frame (`FLUX.1-Kontext-dev` `ReferenceLatent`).
 4. **Blocking & Hero Pass:** Block fast in `[A3]` (`use_fast_distill_lora=True`, `8` steps, `~50s`), then switch to `[A1]` / `[A2_LTX]` (`use_fast_distill_lora=False`, `25` steps, `CFG=3.0` + `LTXVAddGuide` `FLF2V` where endpoint landing is critical).
-5. **Surgical Repair & Post:** Fix mid-shot artifacts on `Frame K` (`Kontext 0.85` for face; `Fill <= 0.45` for hands), then run `wan22_post_export` (`RIFE 4.26` `24->48 fps` + `MMAudio` foley) and terminate billing with `factory_down`.
+5. **Surgical Repair & Post:** Fix mid-shot artifacts on `Frame K` (`Kontext 0.85` for face; `Fill <= 0.45` for hands), then run `post_export` (`RIFE 4.26` `24->48 fps` + `MMAudio` foley) and terminate billing with `factory_down`.

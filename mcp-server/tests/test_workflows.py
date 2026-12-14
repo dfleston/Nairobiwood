@@ -10,11 +10,11 @@ from comfy_factory_mcp.comfy_client import strip_virtual_ui_nodes
 WORKFLOWS_DIR = Path(__file__).resolve().parents[2] / "workflows"
 
 EXPECTED_PAIRS = [
-    "wan22_keyframes",
+    "flux_keyframes",
     "wan22_video_from_keyframes",
-    "wan22_frame_repair",
+    "flux_frame_repair",
     "wan22_frame_continue",
-    "wan22_post_export",
+    "post_export",
     "ltx23_video_from_keyframes",
     "ltx23_character_board",
     "ltx25_video_from_keyframes",
@@ -61,7 +61,7 @@ def test_wan22_dual_moe_and_florence_sam2_present() -> None:
     assert "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors" in unets
     assert "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors" in unets
 
-    repair_wf = json.loads((WORKFLOWS_DIR / "wan22_frame_repair_pipeline.json").read_text())
+    repair_wf = json.loads((WORKFLOWS_DIR / "flux_frame_repair_pipeline.json").read_text())
     classes = {node["class_type"] for node in repair_wf.values()}
     assert {"DownloadAndLoadFlorence2Model", "Florence2Run", "Sam2Segmentation"}.issubset(classes)
 

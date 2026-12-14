@@ -64,6 +64,7 @@ Every role directory `infra/roles/<role>/` contains a `role.json`:
 | `models_manifest` | Repo-root-relative path to the pinned HF weight manifest. |
 | `model_cache` | Container path where weights are staged (`/workspace/models` when a volume is attached). |
 | `workflows` | Workflow stems (`workflows/<stem>_pipeline.json`) this worker executes. |
+| `node_packs` | Custom-node packs the role's image must contain for its declared workflows (see `VALID_NODE_PACKS`). |
 | `launch_flags` | Extra ComfyUI `main.py` flags (e.g. `--reserve-vram 14`). |
 | `healthcheck` | Healthcheck script name inside the role directory. |
 | `container_image_env` | `.env` key that overrides the container image for this role. |
@@ -79,10 +80,20 @@ engine to the worker that serves it, and the `keyframes` role serves the keyfram
 
 | Role | Model family | Stages | Engines | Image env |
 |---|---|---|---|---|
-| `keyframes` | flux | keyframes | — | `KEYFRAMES_CONTAINER_IMAGE` |
+| `keyframes` | flux | keyframes, **repair** | — | `KEYFRAMES_CONTAINER_IMAGE` |
 | `video-ltx23` | ltx23 | video | ltx23 | `LTX23_CONTAINER_IMAGE` |
-| `video-wan22` | wan22 | video | wan22 | `CONTAINER_IMAGE` |
-| `video-ltx25` | ltx25 | video | ltx25 | `LTX25_CONTAINER_IMAGE` *(Phase 2)* |
+| `video-wan22` | wan22 | video, continue | wan22 | `CONTAINER_IMAGE` |
+| `video-ltx25` | ltx25 | video | ltx25 | `LTX25_CONTAINER_IMAGE` |
+| `post` | **aux** | post | — | `POST_CONTAINER_IMAGE` |
+
+`VALID_STAGES` is `keyframes \| video \| repair \| continue \| post`; `VALID_MODEL_FAMILIES` adds
+`flux3` (the FLUX.3 role) and `aux` (model-agnostic stages). `post` needs only ~16 GB VRAM, so the
+finishing stage runs on a cheap pod.
+
+The **stage registry** (`workflows/_stages.json`) joins each runnable pipeline to its owning role and
+is checked by `mcp-server/tests/test_workflow_dependencies.py`, which asserts that every model a
+pipeline names is staged by that role's manifest (or explicitly optional) and that the role's image
+declares the custom-node packs the workflow needs.
 
 ---
 

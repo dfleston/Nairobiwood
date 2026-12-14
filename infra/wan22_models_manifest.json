@@ -46,5 +46,13 @@
     "target_subdir": "loras",
     "target_filename": "wan2.2_i2v_lightx2v_4step_high_noise_lora.safetensors",
     "gated": false
+  },
+  {
+    "id": "depth_anything_v2_vitl",
+    "repo_id": "depth-anything/Depth-Anything-V2-Large",
+    "filename": "depth_anything_v2_vitl.pth",
+    "target_subdir": "depthanything",
+    "target_filename": "depth_anything_v2_vitl.pth",
+    "gated": false
   }
 ]

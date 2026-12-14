@@ -1,8 +1,8 @@
 {
   "role": "keyframes",
-  "label": "Keyframes (FLUX.1-dev + FLUX.1-Kontext)",
+  "label": "Keyframes + frame repair (FLUX.1-dev / Kontext / Fill)",
   "model_family": "flux",
-  "serves_stages": ["keyframes"],
+  "serves_stages": ["keyframes", "repair"],
   "serves_engines": [],
   "capabilities": ["infer"],
   "min_vram_gb": 24,
@@ -10,7 +10,13 @@
   "comfy_bind": "127.0.0.1",
   "models_manifest": "infra/roles/keyframes/keyframes_models_manifest.json",
   "model_cache": "/workspace/models",
-  "workflows": ["wan22_keyframes"],
+  "workflows": ["flux_keyframes", "flux_frame_repair"],
+  "node_packs": [
+    "ComfyUI-KJNodes",
+    "ComfyUI-VideoHelperSuite",
+    "ComfyUI-Florence2",
+    "ComfyUI-SAM2"
+  ],
   "launch_flags": ["--disable-metadata"],
   "healthcheck": "healthcheck.sh",
   "container_image_env": "KEYFRAMES_CONTAINER_IMAGE",

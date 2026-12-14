@@ -11,6 +11,12 @@
   "models_manifest": "infra/roles/video-ltx25/ltx25_models_manifest.json",
   "model_cache": "/workspace/models",
   "workflows": ["ltx25_video_from_keyframes"],
+  "node_packs": [
+    "ComfyUI-LTXVideo",
+    "ComfyUI-KJNodes",
+    "ComfyUI-VideoHelperSuite",
+    "ComfyUI-BFSNodes"
+  ],
   "launch_flags": ["--disable-metadata", "--reserve-vram", "14"],
   "healthcheck": "healthcheck.sh",
   "container_image_env": "LTX25_CONTAINER_IMAGE",

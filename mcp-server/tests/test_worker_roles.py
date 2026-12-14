@@ -42,11 +42,22 @@ def test_unmapped_engine_is_rejected() -> None:
         wr.role_for_engine("totally-unknown-engine")
 
 
-def test_keyframes_role_serves_only_the_keyframe_stage() -> None:
+def test_keyframes_role_serves_the_keyframe_stage_only_for_stills() -> None:
+    """The keyframes role owns the keyframe + repair (FLUX) stages and no video engine."""
     role = wr.keyframes_role()
     assert role.role == wr.KEYFRAMES_ROLE
-    assert role.serves_stages == ("keyframes",)
+    assert role.serves_stage("keyframes")
+    assert role.serves_stage("repair")  # the FLUX frame-repair stage moved here (A2)
     assert role.serves_engines == ()
+
+
+def test_post_role_is_model_agnostic_and_cheap() -> None:
+    """The post/aux role runs the finishing stage (RIFE + MMAudio) on a cheap GPU."""
+    role = wr.load_all_roles()["post"]
+    assert role.model_family == "aux"
+    assert role.serves_stage("post")
+    assert role.serves_engines == ()
+    assert role.min_vram_gb <= 24
 
 
 def test_roles_bind_comfyui_to_loopback() -> None:
@@ -103,6 +114,7 @@ def _valid_manifest(name: str) -> dict:
         "models_manifest": "infra/roles/keyframes/keyframes_models_manifest.json",
         "model_cache": "/workspace/models",
         "workflows": [],
+        "node_packs": ["ComfyUI-VideoHelperSuite"],
         "launch_flags": ["--disable-metadata"],
         "healthcheck": "healthcheck.sh",
         "container_image_env": "LTX25_CONTAINER_IMAGE",

@@ -49,7 +49,7 @@ To solve both problems simultaneously (or add synchronized voice + motion in one
 
 | Stage & Output File | Base Architecture Trained | Where It Plugs Into Your Workflows | Creative Role & Outcome |
 | :--- | :--- | :--- | :--- |
-| **Stage 1: Spatial Identity LoRA**<br/>`<Name>_flux.safetensors` | **FLUX.1-dev** (`12B` image transformer, rank 16, multi-res `512–1024px`) | • **Pipeline 1 (`wan22_keyframes`):** Start Frame (`FLUX.1-dev`) & Anchored End Frame (`FLUX.1-Kontext-dev`)<br/>• **Pipeline 3 (`wan22_frame_repair`):** Face/pose fixes (`Kontext` @ `0.85`) & hand/prop fixes (`Fill` capped `<= 0.45`) | **Photographic Likeness & Still Composition:** Locks exact bone structure, eyes, skin pores, hair, and likeness in 1280×720 still keyframes and surgical single-frame inpainting. *(If a character has no FLUX LoRA, `generate_character_portrait` creates `master_portrait.png` with `FLUX.1-dev` and `generate_shot_keyframes` automatically anchors via `FLUX.1-Kontext` `ReferenceLatent`.)* |
+| **Stage 1: Spatial Identity LoRA**<br/>`<Name>_flux.safetensors` | **FLUX.1-dev** (`12B` image transformer, rank 16, multi-res `512–1024px`) | • **Pipeline 1 (`flux_keyframes`):** Start Frame (`FLUX.1-dev`) & Anchored End Frame (`FLUX.1-Kontext-dev`)<br/>• **Pipeline 3 (`flux_frame_repair`):** Face/pose fixes (`Kontext` @ `0.85`) & hand/prop fixes (`Fill` capped `<= 0.45`) | **Photographic Likeness & Still Composition:** Locks exact bone structure, eyes, skin pores, hair, and likeness in 1280×720 still keyframes and surgical single-frame inpainting. *(If a character has no FLUX LoRA, `generate_character_portrait` creates `master_portrait.png` with `FLUX.1-dev` and `generate_shot_keyframes` automatically anchors via `FLUX.1-Kontext` `ReferenceLatent`.)* |
 | **Stage 2: Temporal Detail LoRA (Wan 2.2)**<br/>`<Name>_wan22_low_noise.safetensors` | **Wan 2.2 14B I2V — Low-Noise Expert Only** (rank 32, flow-match fine-detail stage) | • **Pipeline 2 (`wan22_video_from_keyframes`):** Node `10` (MoE Pass 2, steps `12 -> 24`)<br/>• **Pipeline 4 (`wan22_frame_continue`):** Node `9` (`carry` & `pivot` tails) | **Identity Persistence in Wan 2.2 Motion:** Attaching Stage 2 *only* to the Low-Noise Expert keeps your actor recognizable through head turns and lighting shifts without stiffening motion. |
 | **Stage 3: Joint Audio-Video LoRA (LTX-2.3)**<br/>`<Name>_ltx23_*.safetensors` | **LTX-2.3 22B Audio-Video** (`ai-toolkit`, `do_audio: true`, `layer_offloading: true` on `48 GB L40S`) | • **`ltx23_video_from_keyframes`:** Node `3` (`LoraLoaderModelOnly`, wired cleanly to both Stage 1 & Stage 2 guiders) | **Likeness + Synchronized Voice & Acoustics:** Locks facial likeness *and* vocal timbre/room acoustics in `~45–95s` (`1280×720`, `24 fps`, `48 kHz` stereo). |
 
@@ -169,7 +169,7 @@ Use the **Branch** dropdown at the top-right of the Timeline card anytime to swi
 Once your shots (`shot_01`, `shot_02`, `shot_03`, ...) are approved, tell Chat:
 > *"Compose and export the final story for project `pilot` at 48 fps with MMAudio foley: 'soft rain against glass, distant city thunder, footsteps on hardwood floor'."*
 
-Nairobiwood runs **Pipeline 5 (`wan22_post_export`)**:
+Nairobiwood runs **Pipeline 5 (`post_export`)**:
 1. Concatenates your lossless 24 fps shot masters cleanly.
 2. Applies **RIFE 4.26 optical-flow interpolation** (`24 -> 48 fps`) for cinema-fluid motion.
 3. Runs **MMAudio Large 44.1kHz v2**, watching the video frames to synthesize frame-accurate footsteps, cloth rustle, and room ambience.
@@ -189,20 +189,20 @@ Every file in your local [workflows/](file:///Users/leston/code/Nairobiwood/work
 * **Safe Dual Compatibility:** Those yellow `MarkdownNote` cards are visual-only UI helpers — Nairobiwood automatically strips them at submission time when running headless jobs from Chat or Director Studio.
 
 ### The Annotated Studio Pipelines
-1. **[wan22_keyframes_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/wan22_keyframes_pipeline.json)** — FLUX.1-dev Start Frame + FLUX.1-Kontext-dev Reference-Anchored End Frame.
+1. **[flux_keyframes_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/flux_keyframes_pipeline.json)** — FLUX.1-dev Start Frame + FLUX.1-Kontext-dev Reference-Anchored End Frame.
 2. **[wan22_video_from_keyframes_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/wan22_video_from_keyframes_pipeline.json)** — Wan 2.2 14B High-Noise -> Low-Noise MoE video render + optional DWPose/Depth Fun-Control + Dual Lossless/Preview output.
 3. **[ltx23_video_from_keyframes_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/ltx23_video_from_keyframes_pipeline.json)** — LTX-2.3 22B joint audio-video pipeline (`LTXVImgToVideoConditionOnly` Start Keyframe lock + Character LoRA without `CharacterSheet` collision + 8-step fast / 25-step dev + 2×2 `LTXVTiledVAEDecode`).
 4. **[ltx23_character_board_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/ltx23_character_board_pipeline.json)** — Zero-shot `1536×1024` 4-panel `character_board.jpg` turnaround injection (`Best_FaceID_CharacterSheet_v1.0_LoRA` solo) for non-LoRA cast members.
-5. **[wan22_frame_repair_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/wan22_frame_repair_pipeline.json)** — Brush mask or Florence-2 + SAM 2.1 text auto-masking + Kontext/Fill repair + pixel-exact unmasked composite.
+5. **[flux_frame_repair_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/flux_frame_repair_pipeline.json)** — Brush mask or Florence-2 + SAM 2.1 text auto-masking + Kontext/Fill repair + pixel-exact unmasked composite.
 6. **[wan22_frame_continue_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/wan22_frame_continue_pipeline.json)** — `4k + 1` Wan 2.2 continuation + MKL color-grade matching + duplicate Frame-0 trim + LatentSync 1.6 dialogue lip-sync subgraph.
-7. **[wan22_post_export_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/wan22_post_export_pipeline.json)** — RIFE 4.26 (`24 -> 48 fps`) frame interpolation + MMAudio 44.1kHz synchronized foley export.
+7. **[post_export_pipeline.json](file:///Users/leston/code/Nairobiwood/workflows/post_export_pipeline.json)** — RIFE 4.26 (`24 -> 48 fps`) frame interpolation + MMAudio 44.1kHz synchronized foley export.
 
 ### Round-Tripping Custom Node Edits Back to Chat
 If you tweak a node inside ComfyUI (or want Chat to tweak a single parameter without opening the browser):
 * **From ComfyUI -> Local Project:** Queue or test your tweak on the ComfyUI canvas, then tell Chat:
-  > *"Pull my live ComfyUI workflow and save it as `wan22_keyframes_custom`."* (`pull_live_workflow`)
+  > *"Pull my live ComfyUI workflow and save it as `flux_keyframes_custom`."* (`pull_live_workflow`)
 * **From Chat -> Specific Node:** Tell Chat:
-  > *"Patch node `17` `denoise` to `0.75` in `wan22_frame_repair`."* (`inspect_or_patch_node`)
+  > *"Patch node `17` `denoise` to `0.75` in `flux_frame_repair`."* (`inspect_or_patch_node`)
 
 ---
 

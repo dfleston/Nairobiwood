@@ -1,0 +1,23 @@
+{
+  "role": "post",
+  "label": "Post — RIFE interpolation + MMAudio foley (aux, model-agnostic)",
+  "model_family": "aux",
+  "serves_stages": ["post"],
+  "serves_engines": [],
+  "capabilities": ["infer"],
+  "min_vram_gb": 16,
+  "comfy_port": 8188,
+  "comfy_bind": "127.0.0.1",
+  "models_manifest": "infra/roles/post/post_models_manifest.json",
+  "model_cache": "/workspace/models",
+  "workflows": ["post_export"],
+  "node_packs": [
+    "ComfyUI-VideoHelperSuite",
+    "ComfyUI-Frame-Interpolation",
+    "ComfyUI-MMAudio"
+  ],
+  "launch_flags": ["--disable-metadata"],
+  "healthcheck": "healthcheck.sh",
+  "container_image_env": "POST_CONTAINER_IMAGE",
+  "dockerfile": "infra/roles/post/Dockerfile"
+}

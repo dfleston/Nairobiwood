@@ -11,6 +11,11 @@
   "models_manifest": "experiments/ltx23-phase0/ltx23_models_manifest.json",
   "model_cache": "/workspace/models",
   "workflows": ["ltx23_video_from_keyframes", "ltx23_character_board"],
+  "node_packs": [
+    "ComfyUI-LTXVideo",
+    "ComfyUI-KJNodes",
+    "ComfyUI-VideoHelperSuite"
+  ],
   "launch_flags": ["--disable-metadata", "--reserve-vram", "14"],
   "healthcheck": "healthcheck.sh",
   "container_image_env": "LTX23_CONTAINER_IMAGE",
