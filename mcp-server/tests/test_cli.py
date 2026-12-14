@@ -40,3 +40,20 @@ def test_up_engine_choices_match_what_the_service_accepts() -> None:
         assert parser.parse_args(["up", "--engine", engine]).engine == engine
     with pytest.raises(SystemExit):
         parser.parse_args(["up", "--engine", "not-an-engine"])
+
+
+def test_character_sync_and_scan_are_separate_commands() -> None:
+    """Setup and re-scanning are separate acts, so setup can never rewrite a reference list."""
+    parser = cli.build_parser()
+
+    setup = parser.parse_args(["character-sync", "--project", "proj"])
+    assert setup.command == "character-sync"
+    assert setup.char_id is None
+
+    scan = parser.parse_args(["character-scan", "--project", "proj", "--char-id", "char_a"])
+    assert scan.command == "character-scan"
+    assert scan.char_id == "char_a"
+
+    for name in ("character-sync", "character-scan"):
+        with pytest.raises(SystemExit):
+            parser.parse_args([name])  # --project is required

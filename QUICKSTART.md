@@ -66,6 +66,31 @@ Start a GPU pod/instance (`>= 48 GB` VRAM, SSH `22/tcp` only, port `8188` bound 
 
 ---
 
+## 2b. Cast Reference Sheets (FLUX.3 `character_sheet`)
+
+One canonical image per character — three full-height views plus a head inset — that the keyframe stage is then held against. Runs on the `flux3` role, and is the *pre-production* step: it replaces `generate_character_portrait`.
+
+```bash
+CLI=./mcp-server/.venv/bin/nairobiwood-cli
+
+# after staging a story: create characters/<char_id>/{face,body,outfits,props} + character.json
+$CLI character-sync --project <project>
+
+# after dropping photos into a character's face/ and body/: write them into each sidecar
+$CLI character-scan --project <project>
+
+# preview the compiled prompt and panel plan (no pod), then render
+$CLI character-sheet --project <project> --char-id <char_id> --dry-run
+$CLI character-sheet --project <project> --char-id <char_id>
+```
+
+* `character-sync` **never** rewrites an existing `references` list, so re-running the setup step cannot lose a hand-made one. `character-scan` is the pass that does — it reports `references_added` / `references_removed` per character, which answers *"did my new photos land?"*. Both take `--char-id` to work on one character.
+* Identity text (`name` / `appearance` / `wardrobe`) is filled into each `character.json` from `project.json → assets.characters` and then **overrides** the bible for that character — so one sidecar can pin an age for a character the bible describes as "child then adult".
+* iPhone `.heic` photos need no pre-conversion: the workflow converts them to PNG in place (macOS `sips` or `pillow-heif`). **Not ffmpeg** — it decodes HEIC's tile grid wrongly and silently, emitting 512×512 for a 3088×2316 photo.
+* The sheet lands at `characters/<char_id>/character_sheet.png` (1536×864 `standard`; `--layout headshot` gives 1024×1024).
+
+---
+
 ## 3. Generate & Approve Keyframes (FLUX.1-dev + FLUX.1-Kontext)
 
 1. Generate character portraits (`generate_character_portrait` via `FLUX.1-dev`) for LoRA-free characters and scene/shot keyframes (`generate_scene_keyframes`, `generate_shot_keyframes`). When a character has a `master_portrait.png` and no FLUX LoRA, `generate_shot_keyframes` automatically routes through `FLUX.1-Kontext` (`ReferenceLatent`) to preserve identity.

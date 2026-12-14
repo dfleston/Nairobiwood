@@ -8,6 +8,7 @@ import json
 
 import uvicorn
 
+from comfy_factory_mcp.character_sync import sync_characters
 from comfy_factory_mcp.cloud_providers import load_active_factory_state
 from comfy_factory_mcp.config import FactorySettings
 from comfy_factory_mcp.service import FactoryService
@@ -77,6 +78,17 @@ async def _cmd_character_sheet(args: argparse.Namespace) -> None:
         extra_notes=args.notes or "",
     )
     print(json.dumps(result, indent=2))
+
+
+def _cmd_sync_characters(args: argparse.Namespace) -> None:
+    """`character-sync` sets the cast up; `character-scan` also sweeps the folders for photos."""
+    result = sync_characters(
+        FactorySettings(),
+        args.project,
+        char_id=args.char_id,
+        scan=args.command == "character-scan",
+    )
+    print(json.dumps(result.to_dict(), indent=2))
 
 
 async def _cmd_prep_videos(args: argparse.Namespace) -> None:
@@ -177,6 +189,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compile the prompt and plan and print it, without touching a pod",
     )
 
+    # Two commands rather than one flag: setting the cast up must never rewrite a reference list, and
+    # re-scanning after new photos is a different, deliberate act.
+    for command_name, command_help in (
+        (
+            "character-sync",
+            "Create the cast's reference folders + character.json sidecars from the project bible",
+        ),
+        (
+            "character-scan",
+            "Sweep the cast folders for photos and write them into each character.json",
+        ),
+    ):
+        p_sync = sub.add_parser(command_name, help=command_help)
+        p_sync.add_argument("--project", required=True, help="Project name (outputs/<project>/)")
+        p_sync.add_argument(
+            "--char-id", default=None, help="Only this character (default: the whole cast)"
+        )
+
     return parser
 
 
@@ -201,6 +231,8 @@ def main() -> None:
         asyncio.run(_cmd_prep_videos(args))
     elif args.command == "character-sheet":
         asyncio.run(_cmd_character_sheet(args))
+    elif args.command in {"character-sync", "character-scan"}:
+        _cmd_sync_characters(args)
     elif args.command == "studio":
         settings = FactorySettings()
         uvicorn.run(

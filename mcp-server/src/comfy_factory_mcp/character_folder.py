@@ -161,10 +161,16 @@ def _references_from_sidecar(
     return references, warnings
 
 
-def _references_by_convention(
-    char_dir: Path, quota: dict[str, int]
+def references_by_convention(
+    char_dir: Path, quota: dict[str, int] | None = None
 ) -> tuple[list[SheetReference], list[str]]:
-    """Discover references from the role directories, capped per role."""
+    """Discover references from the role directories, capped per role.
+
+    Public because the character sync writes this same list into the sidecar: the sweep and the
+    scanner must agree on which images a folder offers, or a sheet would silently use a different
+    set from the one the sidecar records.
+    """
+    quota = quota or DEFAULT_ROLE_QUOTA
     references: list[SheetReference] = []
     warnings: list[str] = []
     for role in ("face", "body", "outfit", "prop"):
@@ -215,12 +221,12 @@ def scan_character_folder(
         warnings.extend(ref_warnings)
         if not references:
             warnings.append("No usable entry in the sidecar's 'references'; scanning directories instead.")
-            references, conv_warnings = _references_by_convention(
+            references, conv_warnings = references_by_convention(
                 char_dir, quota or DEFAULT_ROLE_QUOTA
             )
             warnings.extend(conv_warnings)
     else:
-        references, conv_warnings = _references_by_convention(char_dir, quota or DEFAULT_ROLE_QUOTA)
+        references, conv_warnings = references_by_convention(char_dir, quota or DEFAULT_ROLE_QUOTA)
         warnings.extend(conv_warnings)
 
     if len(references) > max_references:
