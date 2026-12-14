@@ -33,7 +33,7 @@ from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet, ShotManife
 from comfy_factory_mcp.qa_metrics import extract_single_frame, probe_media_info
 from comfy_factory_mcp.shot_director import ShotDirector
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
-from comfy_factory_mcp.worker_roles import WorkerRole, load_all_roles, role_for_engine
+from comfy_factory_mcp.worker_roles import WorkerRole, load_all_roles, load_stages, role_for_engine
 from comfy_factory_mcp.studio_bible import (
     parse_raw_story_into_bible,
     resolve_scene_continuity,
@@ -117,7 +117,25 @@ class FactoryService:
         return port
 
     def _director(self) -> ShotDirector:
-        return ShotDirector(self.settings, self.comfy, tunnel=self._active_tunnel())
+        """Build a ShotDirector wired to the active fleet, so each stage routes to its own pod.
+
+        With no fleet this is exactly the single-pod director: ``self.comfy`` plus the active
+        tunnel, so every engine-only caller behaves as before. With a fleet, each tracked role gets
+        its own client/tunnel pair and ``ShotDirector.comfy_for``/``tunnel_for`` send a stage's
+        pod-bound calls (upload_image / free_vram / queue_and_wait) to the pod that owns it.
+        """
+        fleet = self._fleet()
+        if fleet is None or not fleet.pods:
+            return ShotDirector(self.settings, self.comfy, tunnel=self._active_tunnel())
+        clients: dict[str, tuple[ComfyUIClient, SSHTunnelManager | None]] = {
+            role: (self._comfy_for_role(role), self._tunnel_for_role(role)) for role in fleet.pods
+        }
+        return ShotDirector(
+            self.settings,
+            self._comfy_for_role(None),
+            tunnel=self._active_tunnel(),
+            fleet=clients,
+        )
 
     def _resolve_role(self, role: str | None, engine: str) -> WorkerRole:
         """Resolve a worker role from an explicit role, else from the requested video engine.
@@ -350,6 +368,66 @@ class FactoryService:
             "prompt_enhance_backend": primary.prompt_enhance_backend,
             "fleet_size": len(pods),
             "fleet": pods,
+        }
+
+    async def fleet_status(self) -> dict[str, Any]:
+        """Per-stage routing view for the Director Studio Fleet panel.
+
+        Answers "what will render where, and what still needs a factory_up": one row per registry
+        stage with its owning role and whether that role's pod is up, plus one row per role with its
+        stage/engine ownership. Nothing here provisions anything - it is a read.
+        """
+        fleet = self._fleet()
+        pods = fleet.pods if fleet is not None else {}
+        stages = load_stages()
+        roles = load_all_roles()
+
+        stage_rows = [
+            {
+                "stage": spec.stage,
+                "id": spec.id,
+                "label": spec.label,
+                "role": spec.role,
+                "workflow": spec.workflow,
+                "engines": list(spec.engines),
+                "is_default": spec.default,
+                "pod_active": spec.role in pods,
+                "local_port": pods[spec.role].local_comfy_port if spec.role in pods else None,
+                "paused": pods[spec.role].paused if spec.role in pods else None,
+            }
+            for spec in stages.values()
+        ]
+        # The default entry of each stage kind is what a bare kind resolves to, so those roles are
+        # the ones a default render needs up.
+        required_roles = sorted(
+            {spec.role for spec in stages.values() if spec.default}
+        )
+        active_roles = sorted(pods)
+        return {
+            "active": bool(pods),
+            "fleet_size": len(pods),
+            "active_roles": active_roles,
+            "required_roles": required_roles,
+            "missing_roles": sorted(set(required_roles) - set(active_roles)),
+            "stages": stage_rows,
+            "roles": [
+                {
+                    "role": role,
+                    "label": manifest.label,
+                    "model_family": manifest.model_family,
+                    "serves_stages": list(manifest.serves_stages),
+                    "serves_engines": list(manifest.serves_engines),
+                    "min_vram_gb": manifest.min_vram_gb,
+                    "node_packs": list(manifest.node_packs),
+                    "pod_active": role in pods,
+                    "pod_id": pods[role].pod_id if role in pods else None,
+                    "gpu_name": pods[role].gpu_name if role in pods else None,
+                    "hourly_rate_usd": pods[role].hourly_rate_usd if role in pods else None,
+                    "local_port": pods[role].local_comfy_port if role in pods else None,
+                    "paused": pods[role].paused if role in pods else None,
+                }
+                for role, manifest in sorted(roles.items())
+            ],
         }
 
     async def factory_up(

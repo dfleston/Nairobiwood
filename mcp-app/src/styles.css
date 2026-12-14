@@ -152,6 +152,87 @@ body {
   color: #dc2626;
 }
 
+/* Fleet & stage routing (D): one chip per registry stage, one line per worker role. */
+.fleet-strip {
+  background: var(--surface-2);
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fleet-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fleet-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+}
+
+.fleet-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fleet-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-1);
+  background: var(--surface-3);
+  font-size: 12px;
+}
+
+.fleet-stage-role {
+  color: var(--ink-2);
+  opacity: 0.75;
+}
+
+.fleet-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9ca3af;
+  flex: 0 0 auto;
+}
+
+.fleet-stage.is-up .fleet-dot,
+.fleet-role.is-up .fleet-dot {
+  background: #16a34a;
+}
+
+.fleet-stage.is-down .fleet-dot,
+.fleet-role.is-down .fleet-dot {
+  background: #d97706;
+}
+
+.fleet-roles {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.fleet-role.is-down {
+  opacity: 0.6;
+}
+
 .boot-preflight {
   background: var(--surface-1);
   border: 1px solid var(--border-1);

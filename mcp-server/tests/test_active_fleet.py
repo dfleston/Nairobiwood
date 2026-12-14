@@ -316,3 +316,71 @@ async def test_pause_every_role_when_no_role_is_given(tmp_path: Path, monkeypatc
     assert res["status"] == "paused"
     assert res["count"] == 2
     assert sorted(recorder.paused) == ["pod_kf", "pod_video"]
+
+
+# --- D: the orchestrator contract (director wiring + the Fleet panel view) -------------------
+
+
+def test_director_wires_the_fleet_into_stage_routing(tmp_path: Path) -> None:
+    """_director must hand ShotDirector the fleet, so each stage routes to its own role's pod."""
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("keyframes", engine="ltx23", pod_id="pod_kf"))
+    fleet.upsert(_pod("video-ltx23", engine="ltx23", pod_id="pod_video"))
+    save_active_fleet(fleet, settings)
+
+    svc = FactoryService(settings=settings)
+    director = svc._director()
+    assert set(director.fleet) == {"keyframes", "video-ltx23"}
+    # A stage resolves to its owning role's client, and the two roles are distinct pods.
+    assert director.comfy_for("flux_keyframes") is director.fleet["keyframes"][0]
+    assert director.comfy_for("ltx23_video_from_keyframes") is director.fleet["video-ltx23"][0]
+    assert director.comfy_for("flux_keyframes") is not director.comfy_for("ltx23_video_from_keyframes")
+    # The registry decides the owner, so a role move is a data change, not a code change.
+    assert director.role_for_workflow("flux_frame_repair") == "keyframes"
+
+
+def test_director_stays_single_pod_without_a_fleet(tmp_path: Path) -> None:
+    """No fleet means every stage uses self.comfy, so engine-only callers are unchanged."""
+    settings = _settings(tmp_path)
+    svc = FactoryService(settings=settings)
+    director = svc._director()
+    assert director.fleet == {}
+    assert director.comfy_for("flux_keyframes") is director.comfy
+    assert director.comfy_for("post_export") is director.comfy
+
+
+async def test_fleet_status_covers_every_stage_and_reports_gaps(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    svc = FactoryService(settings=settings)
+
+    empty = await svc.fleet_status()
+    assert empty["active"] is False
+    assert empty["fleet_size"] == 0
+    assert empty["missing_roles"] == empty["required_roles"]
+    # Every registry stage kind is represented, and every role is listed whether up or not.
+    assert {row["stage"] for row in empty["stages"]} == {
+        "keyframes",
+        "repair",
+        "video",
+        "continue",
+        "post",
+    }
+    assert {row["role"] for row in empty["roles"]} >= {"keyframes", "post", "video-ltx23", "video-wan22"}
+
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("keyframes", engine="ltx23"))
+    fleet.upsert(_pod("post", engine="ltx25"))
+    save_active_fleet(fleet, settings)
+
+    status = await svc.fleet_status()
+    assert status["active"] is True
+    assert status["fleet_size"] == 2
+    assert set(status["active_roles"]) == {"keyframes", "post"}
+    # keyframes + post are up, so the video and continue roles are what still needs a factory_up.
+    assert set(status["missing_roles"]) == {"video-ltx25", "video-wan22"}
+    # A stage row reflects its owner's pod state.
+    keyframes_row = next(row for row in status["stages"] if row["stage"] == "keyframes" and row["is_default"])
+    assert keyframes_row["pod_active"] is True
+    video_row = next(row for row in status["stages"] if row["id"] == "video-ltx25")
+    assert video_row["pod_active"] is False

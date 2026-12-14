@@ -96,6 +96,7 @@ def create_web_studio_app(
             ),
             "prepare_training_videos": lambda p: svc.prepare_training_videos(**p),
             "factory_status": lambda p: svc.factory_status(),
+            "fleet_status": lambda p: svc.fleet_status(),
             "factory_up": lambda p: svc.factory_up(**p),
             "factory_down": lambda p: svc.factory_down(confirm=bool(p.get("confirm"))),
             "factory_attach": lambda p: svc.factory_attach(),

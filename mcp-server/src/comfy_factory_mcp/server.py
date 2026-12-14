@@ -177,6 +177,17 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         return json.dumps(await svc.factory_status(), indent=2)
 
     @mcp.tool(
+        name="fleet_status",
+        description=(
+            "Per-stage routing view of the pod fleet: which worker role serves each stage "
+            "(keyframes / repair / video / continue / post), whether that role's pod is up, and "
+            "which required roles still need a factory_up. Read-only."
+        ),
+    )
+    async def fleet_status() -> str:
+        return json.dumps(await svc.fleet_status(), indent=2)
+
+    @mcp.tool(
         name="factory_up",
         description=(
             "Provision a RunPod or Vast.ai GPU instance (>=48GB VRAM, SSH-only), bootstrap ComfyUI "

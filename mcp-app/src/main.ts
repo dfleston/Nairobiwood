@@ -1055,12 +1055,109 @@ async function init(): Promise<void> {
     setStatus(`Completed generating ${shots.length} first frame(s)! Inspect and approve before video rendering.`);
   }
 
+interface FleetStageRow {
+  stage: string;
+  id: string;
+  label: string;
+  role: string;
+  workflow: string;
+  engines: string[];
+  is_default: boolean;
+  pod_active: boolean;
+  local_port: number | null;
+  paused: boolean | null;
+}
+
+interface FleetRoleRow {
+  role: string;
+  label: string;
+  model_family: string;
+  serves_stages: string[];
+  serves_engines: string[];
+  min_vram_gb: number;
+  node_packs: string[];
+  pod_active: boolean;
+  pod_id: string | null;
+  gpu_name: string | null;
+  hourly_rate_usd: number | null;
+  local_port: number | null;
+  paused: boolean | null;
+}
+
+interface FleetStatus {
+  active: boolean;
+  fleet_size: number;
+  active_roles: string[];
+  required_roles: string[];
+  missing_roles: string[];
+  stages: FleetStageRow[];
+  roles: FleetRoleRow[];
+}
+
+  async function renderFleet(): Promise<void> {
+    const strip = $<HTMLElement>('fleet-strip');
+    const summary = $<HTMLSpanElement>('fleet-summary');
+    const stagesHost = $<HTMLDivElement>('fleet-stages');
+    const rolesHost = $<HTMLUListElement>('fleet-roles');
+    let fleet: FleetStatus;
+    try {
+      fleet = await bridge.callTool<FleetStatus>('fleet_status');
+    } catch {
+      // No fleet endpoint (older server) - the strip is simply not shown.
+      strip.hidden = true;
+      return;
+    }
+    strip.hidden = false;
+    const missing = fleet.missing_roles ?? [];
+    summary.textContent = fleet.active
+      ? `${fleet.fleet_size} pod${fleet.fleet_size === 1 ? '' : 's'} up${
+          missing.length ? ` — missing: ${missing.join(', ')}` : ''
+        }`
+      : 'No pods — run factory_up';
+    summary.className = fleet.active && !missing.length ? 'badge badge-ok' : 'badge badge-warn';
+
+    stagesHost.replaceChildren(
+      ...(fleet.stages ?? []).map((row) => {
+        const cell = document.createElement('div');
+        cell.className = `fleet-stage ${row.pod_active ? 'is-up' : 'is-down'}`;
+        const dot = document.createElement('span');
+        dot.className = 'fleet-dot';
+        const name = document.createElement('span');
+        name.className = 'fleet-stage-name';
+        name.textContent = row.is_default ? row.stage : `${row.stage} (${row.id})`;
+        const role = document.createElement('span');
+        role.className = 'fleet-stage-role';
+        role.textContent = row.engines.length ? `${row.role} · ${row.engines.join('/')}` : row.role;
+        cell.title = `${row.label}\nworkflow: ${row.workflow}${
+          row.local_port ? `\nlocalhost:${row.local_port}` : ''
+        }`;
+        cell.append(dot, name, role);
+        return cell;
+      }),
+    );
+
+    rolesHost.replaceChildren(
+      ...(fleet.roles ?? []).map((role) => {
+        const li = document.createElement('li');
+        li.className = `fleet-role ${role.pod_active ? 'is-up' : 'is-down'}`;
+        const where = role.pod_active
+          ? `${role.gpu_name ?? 'GPU'} · $${role.hourly_rate_usd?.toFixed(2) ?? '?'}/hr · :${
+              role.local_port ?? '?'
+            }`
+          : `idle — needs ≥${role.min_vram_gb} GB`;
+        li.textContent = `${role.role} (${role.serves_stages.join('/')}) — ${where}`;
+        return li;
+      }),
+    );
+  }
+
   async function applyState(
     state: StudioState,
     opts: { forceFormSync?: boolean } = {},
   ): Promise<void> {
     await hydrateBibleAndStoryboardIfMissing(state);
     currentState = state;
+    void renderFleet();
     const badge = $<HTMLSpanElement>('factory-badge');
     if (state.factory?.active) {
       const provLabel = state.factory.provider === 'vastai' ? 'Vast.ai' : 'Runpod';

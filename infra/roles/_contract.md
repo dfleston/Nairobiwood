@@ -121,3 +121,51 @@ docker exec <id> /opt/nairobiwood/roles/<role>/healthcheck.sh     # PASS
 ```
 
 `infra/docker-compose.workers.yml` provides the same for a local smoke test.
+
+---
+
+## 6. The orchestrator contract (how the control plane drives a fleet)
+
+A role is only useful if the orchestrator sends each stage to the right pod. That contract is:
+
+```
+stage kind  +  engine   ──(workflows/_stages.json)──▶  workflow stem  +  owning role
+                                                              │
+                                       role ──(role.json)──▶  pod  ──▶  ComfyUI client + SSH tunnel
+```
+
+**The registry is the routing table.** `workflows/_stages.json` joins every runnable pipeline to the
+role that owns it. `worker_roles.resolve_stage(stage, engine)` resolves a *stage kind* (plus an engine
+for the `video` kind) to exactly one entry:
+
+- `default: true` on exactly one entry per stage kind, so a bare kind resolves (the `keyframes` kind
+  has two entries — the keyframe and the character-board pipelines — so the flag is not optional).
+- `engine` disambiguates the three `video` entries; an unknown engine is an error, never a guess.
+- An ambiguous or missing resolution raises, naming the candidates.
+
+**The director routes by role.** `ShotDirector` takes an optional `fleet` of
+`{role: (ComfyUIClient, SSHTunnelManager)}` and exposes:
+
+| Call | Returns |
+|---|---|
+| `stage_workflow(stage, engine=None)` | the workflow stem for a stage (+ engine) |
+| `role_for_workflow(workflow)` | the role that owns a stem |
+| `comfy_for(workflow)` / `tunnel_for(workflow)` | that role's pod |
+| `comfy_for_role(role)` / `tunnel_for_role(role)` | a role's pod directly |
+| `role_for_lora_kind(kind, engine=None)` | the role that *consumes* a character LoRA |
+
+With **no fleet** every one of these resolves to `self.comfy`/`self.tunnel`, so the constructor is
+backward compatible and engine-only callers are unchanged. `FactoryService._director()` builds the
+fleet map from the tracked pods, which is what makes routing live in production.
+
+**Only pod-bound calls move.** `load_workflow_and_map` and `patch_workflow` are local (they read the
+repo's `workflows/`); the calls that must reach the stage's own pod are `upload_image`, `free_vram`,
+`queue_and_wait` and `recent_log_text`. A character LoRA is uploaded to the pod that will *consume*
+it — the keyframes role for a FLUX LoRA, the video role for a Wan/LTX one — because a LoRA sent to
+the wrong pod makes the render silently proceed without it.
+
+**What the user sees.** `fleet_status` (MCP tool and `/api/tool/fleet_status`) returns one row per
+registry stage with its owning role and whether that pod is up, one row per role, and the
+`missing_roles` a default render still needs. The Director Studio renders it as the **Fleet & Stage
+Routing** strip, so "what will render where" is answerable before a render fails.
+
