@@ -73,6 +73,16 @@ MAX_SHOT_LENGTH_BUFFER_SEC = 30.0
 # Which registry entry implements each keyframe implementation ("auto" = the registry default).
 _KEYFRAME_STAGE_IDS = {"flux1": "keyframes", "flux3": "flux3-keyframes"}
 
+# IC-LoRA union control: the control signal is an annotation IMAGE produced by a preprocessor, fed
+# into LTXAddVideoICLoRAGuide (ComfyUI-LTXVideo, category Lightricks/IC-LoRA). Upstream renames these
+# wrapper classes between releases, so the class is a parameter and is verified against the pod's
+# /object_info (node_contract_status) before a render rather than trusted.
+IC_LORA_PREPROCESSORS = {
+    "depth": "DepthAnythingV2Preprocessor",
+    "canny": "CannyEdgePreprocessor",
+    "pose": "OpenposePreprocessor",
+}
+
 
 def resolve_render_duration(
     bible_duration_sec: float,
@@ -628,6 +638,66 @@ class ShotDirector:
                         inputs[key] = [remap[val[0]], val[1]]
         for nid in ("9", "40", "41"):
             patched.pop(nid, None)
+
+    @staticmethod
+    def _apply_ltx_ic_lora_guide(
+        patched: dict[str, Any],
+        *,
+        control_rel: str,
+        preprocessor_class: str,
+        frame_idx: int = 0,
+        strength: float = 1.0,
+        latent_downscale_factor: float = 1.0,
+    ) -> None:
+        """Inject the IC-LoRA union-control branch into an LTX graph, in place.
+
+        The branch is *injected*, never pre-wired: a pod that has no preprocessor pack must still run
+        ordinary renders, so the three nodes exist only when a caller actually asks for structural
+        control (the same failure mode that made the LatentSync subgraph a bug).
+
+        Insertion point is between the last keyframe guide (node 40, the End-frame guide) and its
+        consumers, because ``LTXAddVideoICLoRAGuide`` needs a 5D *video-only* latent and rewrites the
+        conditioning it is handed:
+
+            LoadImage(302) -> <preprocessor>(303) --.
+            40.positive/negative/vae/latent --------+-> LTXAddVideoICLoRAGuide(304) -> consumers
+        """
+        patched["302"] = {
+            "class_type": "LoadImage",
+            "inputs": {"image": control_rel},
+        }
+        patched["303"] = {
+            "class_type": preprocessor_class,
+            "inputs": {"image": ["302", 0]},
+        }
+        patched["304"] = {
+            "class_type": "LTXAddVideoICLoRAGuide",
+            "inputs": {
+                "positive": ["40", 0],
+                "negative": ["40", 1],
+                "vae": ["5", 0],
+                "latent": ["40", 2],
+                "image": ["303", 0],
+                "frame_idx": frame_idx,
+                "strength": strength,
+                "latent_downscale_factor": latent_downscale_factor,
+                "crop": "disabled",
+                "use_tiled_encode": False,
+                "tile_size": 256,
+                "tile_frames": 64,
+            },
+        }
+        # Rewire every consumer of node 40's conditioning/latent through the guide. The injected
+        # nodes are skipped, or the guide would consume its own output.
+        for nid, node in patched.items():
+            if nid in ("302", "303", "304") or not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs") or {}
+            for key, value in list(inputs.items()):
+                if isinstance(value, list) and len(value) == 2 and value[0] == "40":
+                    slot = {0: 0, 1: 1, 2: 2}.get(value[1])
+                    if slot is not None:
+                        inputs[key] = ["304", slot]
 
     @staticmethod
     def _apply_ltx_lora_routing(
@@ -1289,6 +1359,8 @@ class ShotDirector:
         end_guide_strength: float = 0.80,
         ic_lora_name: str | None = None,
         ic_lora_strength: float = 0.85,
+        ic_lora_control: Literal["depth", "canny", "pose"] = "depth",
+        ic_lora_control_image: str | None = None,
         load_character_lora: bool = True,
         stage2_mode: Literal["distilled", "dev_refine", "baseline"] = "distilled",
         stage2_steps: int | None = None,
@@ -1505,6 +1577,27 @@ class ShotDirector:
                     has_character_lora=("missing_" not in lora_rel),
                     stage2_distilled=stage2_keep_distilled,
                 )
+                if active_ic_lora:
+                    # The IC-LoRA needs a control *signal*, not just the LoRA weights: a depth/canny/
+                    # pose annotation fed through LTXAddVideoICLoRAGuide. Injecting the branch here
+                    # (rather than pre-wiring it) keeps the preprocessor class requirement off every
+                    # ordinary render, which is the failure mode the LatentSync subgraph had.
+                    control_source = ic_lora_control_image or manifest.keyframes.start_frame_path
+                    if not control_source:
+                        raise ValueError(
+                            "IC-LoRA control needs a control source: pass ic_lora_control_image or "
+                            "have a start keyframe."
+                        )
+                    control_local = resolve_safe_path(control_source, self.settings, must_exist=True)
+                    control_rel = await comfy.upload_image(
+                        control_local, subfolder=f"scratch/{scratch_tag}"
+                    )
+                    self._apply_ltx_ic_lora_guide(
+                        patched,
+                        control_rel=control_rel,
+                        preprocessor_class=IC_LORA_PREPROCESSORS[ic_lora_control],
+                        strength=ic_lora_strength,
+                    )
                 self._apply_diagnostic_nodes(
                     patched, enabled=diagnostic_stage1_decode, scratch_tag=scratch_tag
                 )
