@@ -102,6 +102,11 @@ class FactorySettings(BaseSettings):
         return self.resolved_data_dir() / ".active_factory.json"
 
     @property
+    def active_fleet_path(self) -> Path:
+        """Return the path to the multi-pod fleet state (Phase 2a)."""
+        return self.resolved_data_dir() / ".active_fleet.json"
+
+    @property
     def session_defaults_path(self) -> Path:
         """Return the path to Nairobiwood's session_defaults.json."""
         return (self.nairobiwood_root.resolve() / "session_defaults.json").resolve()

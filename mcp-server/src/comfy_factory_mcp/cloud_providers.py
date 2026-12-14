@@ -12,7 +12,8 @@ from typing import Any, Protocol
 import httpx
 
 from comfy_factory_mcp.config import FactorySettings
-from comfy_factory_mcp.models import ActiveFactoryState
+from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet, utc_now_iso
+from comfy_factory_mcp.worker_roles import role_for_engine
 
 RUNPOD_GRAPHQL_URL = "https://api.runpod.io/graphql"
 VASTAI_API_URL = "https://console.vast.ai/api/v0"
@@ -632,29 +633,83 @@ class VastAIProvider:
         )
 
 
-def save_active_factory_state(state: ActiveFactoryState, settings: FactorySettings) -> Path:
-    """Persist active RunPod state atomically with 0600 file permissions."""
-    path = settings.active_factory_path
+def _write_json_0600(path: Path, payload: str) -> Path:
+    """Atomically write ``payload`` to ``path`` with 0600 permissions."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".tmp")
-    tmp_path.write_text(state.model_dump_json(indent=2), encoding="utf-8")
+    tmp_path.write_text(payload, encoding="utf-8")
     os.chmod(tmp_path, 0o600)
     tmp_path.replace(path)
     os.chmod(path, 0o600)
     return path
 
 
-def load_active_factory_state(settings: FactorySettings) -> ActiveFactoryState | None:
-    """Load persisted RunPod state if present."""
-    path = settings.active_factory_path
-    if not path.exists():
+def _legacy_role(engine: str) -> str:
+    """Map a legacy single-pod state's engine to its worker role (engine name if unresolvable)."""
+    try:
+        return role_for_engine(engine)
+    except Exception:  # noqa: BLE001 - role manifests may be unavailable in a bare install
+        return engine
+
+
+def load_active_fleet(settings: FactorySettings) -> ActiveFleet | None:
+    """Load the multi-pod fleet state, migrating a legacy single-pod file on first read.
+
+    The fleet file is the single source of truth. If only the pre-Phase-2a ``.active_factory.json``
+    exists, its pod is imported under its engine's worker role and the fleet file is written.
+    """
+    path = settings.active_fleet_path
+    if path.exists():
+        return ActiveFleet.model_validate(json.loads(path.read_text(encoding="utf-8")))
+
+    legacy = settings.active_factory_path
+    if not legacy.exists():
         return None
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    return ActiveFactoryState.model_validate(raw)
+    state = ActiveFactoryState.model_validate(json.loads(legacy.read_text(encoding="utf-8")))
+    fleet = ActiveFleet()
+    state.role = state.role or _legacy_role(state.engine)
+    fleet.upsert(state)
+    save_active_fleet(fleet, settings)
+    return fleet
+
+
+def save_active_fleet(fleet: ActiveFleet, settings: FactorySettings) -> Path:
+    """Persist the fleet atomically with 0600 file permissions."""
+    fleet.updated_at = utc_now_iso()
+    return _write_json_0600(settings.active_fleet_path, fleet.model_dump_json(indent=2))
+
+
+def save_active_factory_state(state: ActiveFactoryState, settings: FactorySettings) -> Path:
+    """Upsert one pod into the fleet (other roles preserved) and persist it.
+
+    Kept for compatibility with single-pod callers; the pod is keyed by its worker role.
+    """
+    fleet = load_active_fleet(settings) or ActiveFleet()
+    fleet.upsert(state)
+    return save_active_fleet(fleet, settings)
+
+
+def load_active_factory_state(settings: FactorySettings) -> ActiveFactoryState | None:
+    """Compatibility view: the fleet's primary pod (a video role wins when several are tracked)."""
+    fleet = load_active_fleet(settings)
+    return fleet.primary() if fleet is not None else None
+
+
+def remove_fleet_role(role: str, settings: FactorySettings) -> bool:
+    """Drop one pod from the fleet; deletes the state file when the fleet becomes empty."""
+    fleet = load_active_fleet(settings)
+    if fleet is None or role not in fleet.pods:
+        return False
+    fleet.pods.pop(role, None)
+    if fleet.pods:
+        save_active_fleet(fleet, settings)
+    else:
+        clear_active_factory_state(settings)
+    return True
 
 
 def clear_active_factory_state(settings: FactorySettings) -> None:
-    """Delete persisted RunPod state file if it exists."""
-    path = settings.active_factory_path
-    if path.exists():
-        path.unlink()
+    """Delete the fleet state file (and any legacy single-pod file) if they exist."""
+    for path in (settings.active_fleet_path, settings.active_factory_path):
+        if path.exists():
+            path.unlink()

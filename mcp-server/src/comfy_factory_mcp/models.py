@@ -18,6 +18,9 @@ class ActiveFactoryState(BaseModel):
 
     provider: Literal["runpod", "vastai"] = "runpod"
     engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23"
+    # Worker role this pod serves (e.g. "video-ltx25", "keyframes"). Empty on a legacy state file;
+    # the fleet keys pods by role, falling back to the engine name when the role is unknown.
+    role: str = ""
     pod_id: str
     gpu_name: str
     vram_gb: int
@@ -34,6 +37,50 @@ class ActiveFactoryState(BaseModel):
     # mode without re-specifying it). Default OFF: no enhancer, no external calls.
     prompt_enhance: bool = False
     prompt_enhance_backend: Literal["openrouter", "pod"] = "openrouter"
+
+
+class ActiveFleet(BaseModel):
+    """Persisted metadata for every pod of one session, keyed by worker role (mode 0600).
+
+    Phase 2a of the multi-pod work. The fleet file is the single source of truth; the legacy
+    single-pod helpers in ``cloud_providers`` become compatibility views over it.
+    """
+
+    pods: dict[str, ActiveFactoryState] = Field(default_factory=dict)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+    def roles(self) -> list[str]:
+        """Roles with a tracked pod, in insertion order."""
+        return list(self.pods)
+
+    def get(self, role: str) -> ActiveFactoryState | None:
+        return self.pods.get(role)
+
+    def upsert(self, state: ActiveFactoryState) -> str:
+        """Insert/replace a pod under its role key (the engine name when the role is unknown)."""
+        role = state.role or state.engine
+        state.role = role
+        self.pods[role] = state
+        self.updated_at = utc_now_iso()
+        return role
+
+    def primary_role(self) -> str | None:
+        """The role the single-pod compatibility view reports.
+
+        A video role wins (the render path is what legacy callers drive); otherwise the only pod.
+        """
+        if not self.pods:
+            return None
+        if len(self.pods) == 1:
+            return next(iter(self.pods))
+        for role in self.pods:
+            if role.startswith("video"):
+                return role
+        return next(iter(self.pods))
+
+    def primary(self) -> ActiveFactoryState | None:
+        role = self.primary_role()
+        return self.pods.get(role) if role else None
 
 
 class CharacterSpec(BaseModel):

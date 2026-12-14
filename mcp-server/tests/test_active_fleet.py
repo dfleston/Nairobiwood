@@ -1,0 +1,139 @@
+"""Phase 2a: the multi-pod fleet state, its legacy migration, and the single-pod compat view."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+from comfy_factory_mcp.cloud_providers import (
+    clear_active_factory_state,
+    load_active_factory_state,
+    load_active_fleet,
+    remove_fleet_role,
+    save_active_factory_state,
+    save_active_fleet,
+)
+from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs
+from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet
+
+
+def _pod(role: str, engine: str = "ltx25", pod_id: str = "pod_1") -> ActiveFactoryState:
+    return ActiveFactoryState(
+        provider="runpod",
+        engine=engine,  # type: ignore[arg-type]
+        role=role,
+        pod_id=pod_id,
+        gpu_name="A40",
+        vram_gb=48,
+        hourly_rate_usd=0.59,
+        ssh_host="198.51.100.7",
+        ssh_port=22022,
+    )
+
+
+def _settings(tmp_path: Path) -> FactorySettings:
+    settings = FactorySettings(factory_data_dir=tmp_path / "factory")
+    ensure_data_dirs(settings)
+    return settings
+
+
+def test_fleet_round_trip_and_permissions(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("video-ltx25", pod_id="pod_video"))
+    fleet.upsert(_pod("keyframes", engine="ltx23", pod_id="pod_kf"))
+
+    saved = save_active_fleet(fleet, settings)
+    assert saved == settings.active_fleet_path
+    assert stat.S_IMODE(os.stat(saved).st_mode) == 0o600
+
+    loaded = load_active_fleet(settings)
+    assert loaded is not None
+    assert loaded.roles() == ["video-ltx25", "keyframes"]
+    assert loaded.get("video-ltx25").pod_id == "pod_video"  # type: ignore[union-attr]
+    assert loaded.get("keyframes").pod_id == "pod_kf"  # type: ignore[union-attr]
+
+
+def test_legacy_single_pod_file_migrates_to_a_fleet(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    # Only the pre-Phase-2a file exists, with no role recorded.
+    legacy_state = _pod("", engine="ltx25", pod_id="pod_legacy")
+    settings.active_factory_path.write_text(legacy_state.model_dump_json(indent=2), encoding="utf-8")
+    assert not settings.active_fleet_path.exists()
+
+    loaded = load_active_factory_state(settings)
+    assert loaded is not None
+    assert loaded.pod_id == "pod_legacy"
+    # The engine's worker role is resolved and the fleet file is written.
+    assert loaded.role == "video-ltx25"
+    assert settings.active_fleet_path.exists()
+    fleet = load_active_fleet(settings)
+    assert fleet is not None and fleet.roles() == ["video-ltx25"]
+
+
+def test_upsert_preserves_other_roles(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    save_active_factory_state(_pod("video-ltx25", pod_id="pod_video"), settings)
+    save_active_factory_state(_pod("keyframes", engine="ltx23", pod_id="pod_kf"), settings)
+
+    fleet = load_active_fleet(settings)
+    assert fleet is not None
+    assert fleet.roles() == ["video-ltx25", "keyframes"]
+    assert fleet.get("video-ltx25").pod_id == "pod_video"  # type: ignore[union-attr]
+
+
+def test_compat_view_prefers_the_video_role(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("keyframes", engine="ltx23", pod_id="pod_kf"))
+    fleet.upsert(_pod("video-ltx25", pod_id="pod_video"))
+    save_active_fleet(fleet, settings)
+
+    view = load_active_factory_state(settings)
+    assert view is not None
+    assert view.role == "video-ltx25"
+    assert view.pod_id == "pod_video"
+
+
+def test_remove_role_then_clear(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("video-ltx25", pod_id="pod_video"))
+    fleet.upsert(_pod("keyframes", engine="ltx23", pod_id="pod_kf"))
+    save_active_fleet(fleet, settings)
+
+    assert remove_fleet_role("keyframes", settings) is True
+    remaining = load_active_fleet(settings)
+    assert remaining is not None and remaining.roles() == ["video-ltx25"]
+
+    # Removing the last pod deletes the state file entirely.
+    assert remove_fleet_role("video-ltx25", settings) is True
+    assert load_active_fleet(settings) is None
+    assert not settings.active_fleet_path.exists()
+    assert remove_fleet_role("video-ltx25", settings) is False
+
+
+def test_clear_removes_fleet_and_legacy_files(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    save_active_fleet(ActiveFleet(pods={"video-ltx25": _pod("video-ltx25")}), settings)
+    settings.active_factory_path.write_text("{}", encoding="utf-8")
+
+    clear_active_factory_state(settings)
+    assert not settings.active_fleet_path.exists()
+    assert not settings.active_factory_path.exists()
+    assert load_active_fleet(settings) is None
+
+
+def test_corrupt_legacy_file_is_not_mistaken_for_a_fleet(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    # A missing file is None; an unreadable one raises rather than silently returning a fleet.
+    assert load_active_fleet(settings) is None
+    settings.active_factory_path.write_text(json.dumps({"pod_id": "x"}), encoding="utf-8")
+    try:
+        load_active_fleet(settings)
+    except Exception as exc:  # noqa: BLE001 - pydantic validation error is the expected outcome
+        assert "validation" in str(exc).lower() or "field required" in str(exc).lower()
+    else:  # pragma: no cover - defensive
+        raise AssertionError("a partial legacy state should not validate into a pod")
