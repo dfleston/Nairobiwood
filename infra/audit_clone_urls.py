@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-flight: every `git clone` URL in every role Dockerfile must still resolve.
+"""Pre-flight: every `git clone` URL in every Dockerfile in the repo must still resolve.
 
 Why this exists
 ---------------
@@ -13,8 +13,11 @@ above it. The main wan22 image is still passing that way today - on borrowed tim
 This turns a dead URL into a few-second failure at the start of the job instead of a 20-minute one
 at the end. It runs as a step in every docker-publish workflow, and locally:
 
-    python3 infra/audit_clone_urls.py            # all Dockerfiles under infra/
+    python3 infra/audit_clone_urls.py            # every Dockerfile in the repo
     python3 infra/audit_clone_urls.py sam2       # only URLs containing 'sam2'
+
+It scans the whole repo, not just `infra/`: `experiments/ltx23-phase0/Dockerfile` is built by its
+own publish workflow, and a guard that skipped it would be blind exactly where it is needed.
 
 Exits non-zero if any URL is unreachable.
 """
@@ -27,25 +30,42 @@ import sys
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
+REPO_ROOT = INFRA_DIR.parent
 CLONE_RE = re.compile(r"git clone[^\n]*?(https://[^\s'\"]+?\.git)")
 TIMEOUT_SECONDS = 45
+SKIP_DIRS = {".git", "venv", ".venv", "node_modules", "__pycache__"}
+
+
+def dockerfiles() -> list[Path]:
+    """Every Dockerfile in the repo, not just under infra/.
+
+    `experiments/ltx23-phase0/Dockerfile` and `infra/Dockerfile.wan22*` are built by publish
+    workflows too, so scanning only `infra/Dockerfile` would leave the guard half blind.
+    """
+    found = []
+    for path in REPO_ROOT.rglob("Dockerfile*"):
+        if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        if path.is_file():
+            found.append(path)
+    return sorted(found)
 
 
 def main(argv: list[str]) -> int:
     needle = argv[1].lower() if len(argv) > 1 else ""
-    dockerfiles = sorted(INFRA_DIR.rglob("Dockerfile"))
-    if not dockerfiles:
-        print(f"no Dockerfiles found under {INFRA_DIR}", file=sys.stderr)
+    all_dockerfiles = dockerfiles()
+    if not all_dockerfiles:
+        print(f"no Dockerfiles found under {REPO_ROOT}", file=sys.stderr)
         return 2
 
     # url -> the Dockerfiles that clone it
     users: dict[str, list[str]] = {}
-    for dockerfile in dockerfiles:
+    for dockerfile in all_dockerfiles:
         for url in CLONE_RE.findall(dockerfile.read_text(encoding="utf-8")):
-            users.setdefault(url, []).append(str(dockerfile.relative_to(INFRA_DIR)))
+            users.setdefault(url, []).append(str(dockerfile.relative_to(REPO_ROOT)))
 
     targets = {u: f for u, f in users.items() if needle in u.lower()}
-    print(f"=== {len(dockerfiles)} Dockerfile(s), {len(targets)} clone URL(s) to check ===")
+    print(f"=== {len(all_dockerfiles)} Dockerfile(s), {len(targets)} clone URL(s) to check ===")
     print()
 
     dead: list[str] = []

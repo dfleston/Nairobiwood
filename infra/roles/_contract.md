@@ -79,12 +79,14 @@ The control plane loads and validates these in
 engine to the worker that serves it, and the `keyframes` role serves the keyframe stage.
 
 A pack's clone URL can rot without anyone noticing. `kijai/ComfyUI-SAM2` was deleted upstream, and
-three Dockerfiles went on cloning it — invisibly, because the publish workflows run with
-`cache-from: type=gha` and a clone layer that was cached from an earlier build never re-executes.
-It only surfaced when an unrelated edit invalidated the layer above it. `infra/audit_clone_urls.py`
-now resolves every clone URL in every Dockerfile as a pre-flight step in each publish workflow, so a
-dead repo fails the job in seconds instead of 20 minutes in. It is also why a pack's label is its
-cloned directory name: the two drift apart the moment a repo is renamed.
+three files went on cloning it — the two live role images (`flux3`, `keyframes`) and an orphaned
+`infra/Dockerfile` that nothing builds, since the wan22 image is `infra/Dockerfile.wan22`. It stayed
+invisible because the publish workflows run with `cache-from: type=gha` and a clone layer that was
+cached from an earlier build never re-executes; it only surfaced when an unrelated edit invalidated
+the layer above it. `infra/audit_clone_urls.py` now resolves every clone URL in every Dockerfile in
+the repo as a pre-flight step in each publish workflow, so a dead repo fails the job in seconds
+instead of 20 minutes in. It is also why a pack's label is its cloned directory name: the two drift
+apart the moment a repo is renamed.
 
 ---
 

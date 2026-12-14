@@ -6,7 +6,9 @@ split routes correctly, and every referenced workflow / manifest / Dockerfile ex
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,18 @@ from comfy_factory_mcp import worker_roles as wr
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROLES_DIR = REPO_ROOT / "infra" / "roles"
 WORKFLOWS_DIR = REPO_ROOT / "workflows"
+WORKFLOWS_CI_DIR = REPO_ROOT / ".github" / "workflows"
+
+
+def _load_clone_audit():
+    """Import infra/audit_clone_urls.py by path - it lives outside the package tree."""
+    spec = importlib.util.spec_from_file_location(
+        "audit_clone_urls", REPO_ROOT / "infra" / "audit_clone_urls.py"
+    )
+    assert spec and spec.loader, "could not load infra/audit_clone_urls.py"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 PHASE1_ROLES = {"keyframes", "video-ltx23", "video-wan22"}
 
@@ -179,13 +193,34 @@ def test_every_publish_workflow_pre_flights_the_clone_urls() -> None:
     A dead node-pack repo otherwise fails 20 minutes into a build, and only in CI: nothing local
     builds these images. `infra/audit_clone_urls.py` turns that into a few-second failure.
     """
-    workflows = sorted((REPO_ROOT / ".github" / "workflows").glob("docker-publish*.yml"))
+    workflows = sorted(WORKFLOWS_CI_DIR.glob("docker-publish*.yml"))
     assert workflows, "no publish workflows found"
     for workflow in workflows:
         text = workflow.read_text(encoding="utf-8")
         assert "infra/audit_clone_urls.py" in text, (
             f"{workflow.name} does not run infra/audit_clone_urls.py before building"
         )
+
+
+def test_clone_url_audit_scans_every_dockerfile_ci_builds() -> None:
+    """The audit must cover every Dockerfile a publish workflow builds, wherever it lives.
+
+    Scanning only `infra/` would miss `experiments/ltx23-phase0/Dockerfile`, which its own workflow
+    builds - leaving the guard blind exactly where a dead URL would bite.
+    """
+    audit = _load_clone_audit()
+    scanned = {path.resolve() for path in audit.dockerfiles()}
+
+    built: set[Path] = set()
+    for workflow in sorted(WORKFLOWS_CI_DIR.glob("docker-publish*.yml")):
+        for target in re.findall(r"^\s*file:\s*(\S+)", workflow.read_text(encoding="utf-8"), re.M):
+            built.add((REPO_ROOT / target.lstrip("./")).resolve())
+
+    assert built, "no Dockerfile build targets found in the publish workflows"
+    uncovered = sorted(str(p.relative_to(REPO_ROOT)) for p in built - scanned)
+    assert not uncovered, (
+        f"publish workflows build Dockerfiles the clone-URL audit does not scan: {uncovered}"
+    )
 
 
 def test_role_dockerfiles_clone_comfyui_before_using_its_subdirectories() -> None:
