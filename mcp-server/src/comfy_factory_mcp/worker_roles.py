@@ -37,7 +37,6 @@ VALID_NODE_PACKS = frozenset(
         "ComfyUI-MMAudio",
         "ComfyUI-Frame-Interpolation",
         "comfyui_controlnet_aux",
-        "ComfyUI-LatentSyncWrapper",
     }
 )
 
@@ -256,3 +255,152 @@ def keyframes_role(roles: dict[str, WorkerRole] | None = None) -> WorkerRole:
         if role.serves_stage("keyframes"):
             return role
     raise RoleManifestError("No worker role serves the 'keyframes' stage.")
+
+
+# --------------------------------------------------------------------------------------
+# Stage registry (workflows/_stages.json)
+#
+# The routing table the orchestrator uses instead of hard-coded workflow stems: it joins a
+# *stage kind* (+ engine, for the video kind) to the workflow to run and the worker role that
+# owns it. mcp-server/tests/test_workflow_dependencies.py keeps it honest against the role
+# manifests and the pipelines themselves.
+# --------------------------------------------------------------------------------------
+
+DEFAULT_STAGES_PATH = REPO_ROOT / "workflows" / "_stages.json"
+
+
+@dataclass(frozen=True)
+class StageSpec:
+    """One entry of the stage registry: a runnable pipeline and the role that owns it."""
+
+    id: str
+    label: str
+    stage: str
+    role: str
+    workflow: str
+    engines: tuple[str, ...]
+    node_packs_required: tuple[str, ...]
+    outputs: tuple[str, ...]
+    models_optional: tuple[str, ...]
+    default: bool
+    notes: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "stage": self.stage,
+            "role": self.role,
+            "workflow": self.workflow,
+            "engines": list(self.engines),
+            "node_packs_required": list(self.node_packs_required),
+            "outputs": list(self.outputs),
+            "models_optional": list(self.models_optional),
+            "default": self.default,
+            "notes": self.notes,
+        }
+
+
+def load_stages(path: Path | None = None) -> dict[str, StageSpec]:
+    """Load and validate ``workflows/_stages.json``, keyed by entry id."""
+    stages_path = path or DEFAULT_STAGES_PATH
+    if not stages_path.exists():
+        raise RoleManifestError(f"Stage registry not found: {stages_path}")
+    try:
+        raw = json.loads(stages_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise RoleManifestError(f"{stages_path}: invalid JSON ({exc})") from exc
+    entries = raw.get("stages") if isinstance(raw, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise RoleManifestError(f"{stages_path}: 'stages' must be a non-empty list.")
+
+    specs: dict[str, StageSpec] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise RoleManifestError(f"{stages_path}: every stage entry must be an object.")
+        for field in ("id", "stage", "role", "workflow"):
+            if not entry.get(field):
+                raise RoleManifestError(f"{stages_path}: stage entry missing '{field}': {entry!r}")
+        spec = StageSpec(
+            id=str(entry["id"]),
+            label=str(entry.get("label", "")),
+            stage=str(entry["stage"]),
+            role=str(entry["role"]),
+            workflow=str(entry["workflow"]),
+            engines=_as_str_tuple(entry.get("engines", []), "engines", stages_path),
+            node_packs_required=_as_str_tuple(
+                entry.get("node_packs_required", []), "node_packs_required", stages_path
+            ),
+            outputs=_as_str_tuple(entry.get("outputs", []), "outputs", stages_path),
+            models_optional=_as_str_tuple(entry.get("models_optional", []), "models_optional", stages_path),
+            default=bool(entry.get("default", False)),
+            notes=str(entry.get("notes", "")),
+        )
+        if spec.id in specs:
+            raise RoleManifestError(f"{stages_path}: duplicate stage id '{spec.id}'.")
+        if spec.stage not in VALID_STAGES:
+            raise RoleManifestError(f"{stages_path}: stage '{spec.stage}' not in {sorted(VALID_STAGES)}.")
+        if not set(spec.engines) <= VALID_ENGINES:
+            raise RoleManifestError(f"{stages_path}: unknown engine in {list(spec.engines)}.")
+        specs[spec.id] = spec
+    return specs
+
+
+def resolve_stage(
+    stage: str,
+    engine: str | None = None,
+    *,
+    stages: dict[str, StageSpec] | None = None,
+) -> StageSpec:
+    """Resolve a stage *kind* (+ optional engine) to exactly one registry entry.
+
+    ``id`` is unique; ``stage`` is the kind of work, and several entries may share one (two
+    ``keyframes`` entries, three ``video`` entries). ``engine`` disambiguates the entries that
+    declare engines; a kind whose entries declare none resolves without one. Exactly one
+    candidate must remain - an ambiguous or empty result raises, naming the candidates, rather
+    than silently guessing which pipeline to run.
+    """
+    resolved = stages if stages is not None else load_stages()
+    candidates = [spec for spec in resolved.values() if spec.stage == stage]
+    if not candidates:
+        kinds = sorted({spec.stage for spec in resolved.values()})
+        raise RoleManifestError(f"No stage registry entry for stage '{stage}'. Kinds: {kinds}.")
+    if engine is not None:
+        engine_matches = [spec for spec in candidates if engine in spec.engines]
+        if not engine_matches:
+            available = sorted({e for spec in candidates for e in spec.engines})
+            raise RoleManifestError(
+                f"No stage registry entry for stage '{stage}' on engine '{engine}'. Available: {available}."
+            )
+        candidates = engine_matches
+    elif len(candidates) > 1:
+        defaults = [spec for spec in candidates if spec.default]
+        if len(defaults) == 1:
+            candidates = defaults
+    if len(candidates) != 1:
+        suffix = f" on engine '{engine}'" if engine else ""
+        raise RoleManifestError(
+            f"Stage '{stage}'{suffix} is ambiguous: {sorted(spec.id for spec in candidates)}. "
+            "Pass an engine, or mark exactly one entry as default."
+        )
+    return candidates[0]
+
+
+def resolve_workflow(
+    stage: str,
+    engine: str | None = None,
+    *,
+    stages: dict[str, StageSpec] | None = None,
+) -> str:
+    """Return the workflow stem to run for a stage kind (+ optional engine)."""
+    return resolve_stage(stage, engine, stages=stages).workflow
+
+
+def role_for_stage(
+    stage: str,
+    engine: str | None = None,
+    *,
+    stages: dict[str, StageSpec] | None = None,
+) -> str:
+    """Return the worker role that owns a stage kind (+ optional engine)."""
+    return resolve_stage(stage, engine, stages=stages).role

@@ -70,5 +70,15 @@
     "target_subdir": "loras",
     "target_filename": "Best_FaceID_v1.0_LoRA.safetensors",
     "gated": false
+  },
+  {
+    "id": "ltx23_ic_lora_union_control",
+    "repo_id": "Lightricks/LTX-2.3",
+    "filename": "ic_lora/ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
+    "target_subdir": "loras",
+    "target_filename": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
+    "gated": false,
+    "optional": true,
+    "note": "Optional structural control (node 301). Best-effort: _bootstrap.sh skips a failed pull instead of failing the boot, because the node is bypassed unless an ic_lora_name is supplied. The exact upstream path is unverified - correct repo_id/filename here if the boot logs '[SKIP] optional loras/ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors'. Union control also needs a control video (depth/canny/pose) fed as an IC-LoRA guide, which the workflow does not author yet; supplying the LoRA alone applies a bias, not real structural control."
   }
 ]

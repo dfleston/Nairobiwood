@@ -62,7 +62,7 @@
     },
     "_meta": {
       "title": "[301] Optional IC-LoRA (bypassed unless the orchestrator supplies one)",
-      "description": "Placeholder slot for an optional IC-LoRA (e.g. union/pose control). ShotDirector bypasses this node entirely unless an ic_lora_name is provided — do not wire a spatial-upscaler IC-LoRA here."
+      "description": "Placeholder slot for an optional IC-LoRA (e.g. union/pose control). ShotDirector bypasses this node entirely unless an ic_lora_name is provided — do not wire a spatial-upscaler IC-LoRA here. NOTE: union control only becomes real control when a depth/canny/pose control video is fed as an IC-LoRA guide; the LoRA alone applies a bias, and the guide branch is not authored yet."
     }
   },
   "42": {

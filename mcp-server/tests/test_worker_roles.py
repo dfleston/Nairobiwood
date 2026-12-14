@@ -60,6 +60,53 @@ def test_post_role_is_model_agnostic_and_cheap() -> None:
     assert role.min_vram_gb <= 24
 
 
+# --- Stage registry (workflows/_stages.json) ------------------------------------------------
+
+
+def test_stage_registry_resolves_every_stage_kind() -> None:
+    """Every stage kind has exactly one default entry, so a bare kind resolves."""
+    stages = wr.load_stages()
+    kinds = {spec.stage for spec in stages.values()}
+    assert kinds == set(wr.VALID_STAGES)
+    for kind in sorted(kinds):
+        assert wr.resolve_stage(kind).stage == kind
+
+
+def test_stage_registry_has_one_default_per_kind() -> None:
+    stages = wr.load_stages()
+    for kind in {spec.stage for spec in stages.values()}:
+        defaults = [spec.id for spec in stages.values() if spec.stage == kind and spec.default]
+        assert len(defaults) == 1, f"stage kind '{kind}' needs exactly one default, got {defaults}"
+
+
+def test_stage_registry_resolves_video_by_engine() -> None:
+    assert wr.resolve_workflow("video", "ltx25") == "ltx25_video_from_keyframes"
+    assert wr.resolve_workflow("video", "ltx23") == "ltx23_video_from_keyframes"
+    assert wr.resolve_workflow("video", "wan22") == "wan22_video_from_keyframes"
+    # The video stage's default engine is LTX-2.5, so a bare kind resolves to it.
+    assert wr.resolve_workflow("video") == "ltx25_video_from_keyframes"
+
+
+def test_stage_registry_resolves_the_engine_agnostic_stages() -> None:
+    assert wr.resolve_workflow("keyframes") == "flux_keyframes"
+    assert wr.resolve_workflow("repair") == "flux_frame_repair"
+    assert wr.resolve_workflow("continue") == "wan22_frame_continue"
+    assert wr.resolve_workflow("post") == "post_export"
+
+
+def test_stage_registry_rejects_unknown_and_ambiguous() -> None:
+    with pytest.raises(wr.RoleManifestError):
+        wr.resolve_stage("not-a-stage")
+    with pytest.raises(wr.RoleManifestError):
+        wr.resolve_stage("video", "not-an-engine")
+
+
+def test_stage_registry_role_matches_the_engine_router() -> None:
+    """The registry's video role and the engine router must agree on every engine."""
+    for engine in ("wan22", "ltx23", "ltx25"):
+        assert wr.role_for_stage("video", engine) == wr.role_for_engine(engine)
+
+
 def test_roles_bind_comfyui_to_loopback() -> None:
     for role in wr.load_all_roles().values():
         assert role.comfy_bind == "127.0.0.1", f"{role.role} must bind ComfyUI to loopback"

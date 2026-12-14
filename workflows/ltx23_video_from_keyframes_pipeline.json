@@ -62,7 +62,7 @@
     },
     "_meta": {
       "title": "[301] Optional LTX-2.3 IC-LoRA Union/Pose Control",
-      "description": "Layers optional IC-LoRA structural/choreography guidance alongside the character LoRA; bypassed when omitted."
+      "description": "Layers optional IC-LoRA structural/choreography guidance alongside the character LoRA; bypassed when omitted (ShotDirector bypasses node 301 unless an ic_lora_name is supplied). NOTE: union control only becomes real control when a depth/canny/pose control video is fed as an IC-LoRA guide; the LoRA alone applies a bias, and the guide branch is not authored yet."
     }
   },
   "42": {

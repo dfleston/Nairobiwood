@@ -42,6 +42,7 @@ from comfy_factory_mcp.qa_metrics import (
     slice_lossless_tail,
 )
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
+from comfy_factory_mcp.worker_roles import load_stages, resolve_workflow, role_for_stage
 
 
 def compute_wan_continuation_frames(remaining_frames: int) -> tuple[int, int]:
@@ -152,10 +153,102 @@ class ShotDirector:
         settings: FactorySettings,
         comfy: ComfyUIClient,
         tunnel: SSHTunnelManager | None = None,
+        *,
+        fleet: dict[str, tuple[ComfyUIClient, SSHTunnelManager | None]] | None = None,
     ) -> None:
         self.settings = settings
         self.comfy = comfy
         self.tunnel = tunnel
+        # Optional multi-pod fleet: role -> (ComfyUI client, tunnel). Absent, the director is
+        # single-pod and every stage routes to self.comfy/self.tunnel - exactly the pre-fleet
+        # behaviour, so every existing caller is unchanged.
+        self.fleet: dict[str, tuple[ComfyUIClient, SSHTunnelManager | None]] = dict(fleet or {})
+
+    # --- Stage routing (registry -> workflow stem -> owning role -> that role's pod) ---------
+
+    def stage_workflow(self, stage: str, engine: str | None = None) -> str:
+        """Resolve the workflow stem to run for a stage kind (+ optional engine).
+
+        The registry (``workflows/_stages.json``) is the single source of truth for which
+        pipeline implements a stage, so a rename or a role move never needs an edit here.
+        """
+        return resolve_workflow(stage, engine)
+
+    def role_for_workflow(self, workflow: str) -> str:
+        """The worker role that owns a workflow stem."""
+        for spec in load_stages().values():
+            if spec.workflow == workflow:
+                return spec.role
+        raise KeyError(f"No stage registry entry owns workflow '{workflow}'.")
+
+    def comfy_for_role(self, role: str) -> ComfyUIClient:
+        """The ComfyUI client for a worker role (``self.comfy`` when single-pod)."""
+        if not self.fleet:
+            return self.comfy
+        entry = self.fleet.get(role)
+        if entry is None:
+            raise RuntimeError(
+                f"No pod for worker role '{role}'. Active roles: {sorted(self.fleet)}."
+            )
+        return entry[0]
+
+    def tunnel_for_role(self, role: str) -> SSHTunnelManager:
+        """The SSH tunnel for a worker role (``self.tunnel`` when single-pod)."""
+        if not self.fleet:
+            return self._ensure_cloud_ready()
+        entry = self.fleet.get(role)
+        if entry is None:
+            raise RuntimeError(
+                f"No pod for worker role '{role}'. Active roles: {sorted(self.fleet)}."
+            )
+        if entry[1] is None:
+            raise RuntimeError(f"Worker role '{role}' has no tunnel; run factory_up for it.")
+        return entry[1]
+
+    def comfy_for(self, workflow: str) -> ComfyUIClient:
+        """The ComfyUI client for the pod that owns ``workflow``."""
+        return self.comfy_for_role(self.role_for_workflow(workflow))
+
+    def tunnel_for(self, workflow: str) -> SSHTunnelManager:
+        """The SSH tunnel for the pod that owns ``workflow``."""
+        return self.tunnel_for_role(self.role_for_workflow(workflow))
+
+    def role_for_lora_kind(self, kind: str, engine: str | None = None) -> str:
+        """The worker role whose pod consumes a character LoRA of ``kind``.
+
+        FLUX LoRAs are consumed by the keyframes role; Wan/LTX LoRAs by the video role for that
+        engine. Uploading a LoRA to the wrong pod means the render silently proceeds without it.
+        """
+        if kind == "flux":
+            return role_for_stage("keyframes")
+        if kind == "wan22":
+            return role_for_stage("video", "wan22")
+        return role_for_stage("video", engine or "ltx25")
+
+    def comfy_for_lora_kind(self, kind: str, engine: str | None = None) -> ComfyUIClient:
+        """The ComfyUI client that should receive a character LoRA of ``kind``."""
+        return self.comfy_for_role(self.role_for_lora_kind(kind, engine))
+
+    # --- Optional structural control (IC-LoRA union control, node 301) ------------------------
+
+    def resolve_ic_lora(self, engine: str | None = None) -> str | None:
+        """Resolve the optional IC-LoRA (structural control) filename for an engine.
+
+        Reads the active session's ``stage2_video_engine.optional_ic_lora``. Returns ``None`` when
+        the session does not configure structural control for this engine - the default - in which
+        case the workflow bypasses node 301 and the render is unchanged.
+        """
+        active_engine = engine or "ltx23"
+        if active_engine not in ("ltx23", "ltx25"):
+            return None
+        from comfy_factory_mcp.studio_init import load_active_session
+
+        session = load_active_session(self.settings) or {}
+        cfg = (session.get("resolved_config") or {}).get("stage2_video_engine") or {}
+        if str(cfg.get("engine") or active_engine) != active_engine:
+            return None
+        name = cfg.get("optional_ic_lora")
+        return str(name).strip() if name and str(name).strip() else None
 
     def project_dir(self, project_name: str) -> Path:
         safe = resolve_safe_path(self.settings.outputs_dir / project_name, self.settings)
@@ -232,14 +325,22 @@ class ShotDirector:
             return None
         return None
 
-    async def _fetch_lora_from_hf(self, hf_ref: str, character_name: str) -> str:
+    async def _fetch_lora_from_hf(
+        self,
+        hf_ref: str,
+        character_name: str,
+        *,
+        tunnel: SSHTunnelManager | None = None,
+    ) -> str:
         """Download a character LoRA from a private HF repo ON THE POD and return its ComfyUI rel path.
 
         ``hf_ref`` is ``"<repo_id>|<filename>"``, e.g.
         ``"dfleston/nw-leinad-lora|loras/flux1-dev/D_Leston_flux.safetensors"``.
         The pod's read ``HF_TOKEN`` is staged to scratch for the download and removed afterwards.
+        The download must land on the pod that will *consume* the LoRA, so ``tunnel`` is the
+        consuming stage's tunnel; without one we fall back to the single-pod tunnel.
         """
-        tunnel = self._ensure_cloud_ready()
+        tunnel = tunnel or self._ensure_cloud_ready()
         if "|" not in hf_ref:
             raise ValueError(f"hf_lora must be '<repo_id>|<filename>', got {hf_ref!r}")
         repo, filename = (part.strip() for part in hf_ref.split("|", 1))
@@ -285,10 +386,13 @@ class ShotDirector:
         scratch_tag: str,
         explicit_lora_path: str | None = None,
         hf_ref: str | None = None,
+        tunnel: SSHTunnelManager | None = None,
     ) -> str:
+        # The LoRA must land on the pod that will *consume* it. Callers pass that stage's tunnel;
+        # without one we resolve it from the LoRA kind (flux -> keyframes, else the video role).
+        pod = tunnel or self.tunnel_for_role(self.role_for_lora_kind(kind))
         if hf_ref:
-            return await self._fetch_lora_from_hf(hf_ref, character_name)
-        tunnel = self._ensure_cloud_ready()
+            return await self._fetch_lora_from_hf(hf_ref, character_name, tunnel=pod)
         local_lora: Path | None = None
         if explicit_lora_path:
             cand = resolve_safe_path(explicit_lora_path, self.settings, must_exist=False)
@@ -311,14 +415,14 @@ class ShotDirector:
         cache_subdir = f"session_cache/{character_name}"
         remote_dir = f"/dev/shm/factory_scratch/active_loras/{cache_subdir}"
         remote_file = f"{remote_dir}/{local_lora.name}"
-        if hasattr(tunnel, "run_remote"):
+        if hasattr(pod, "run_remote"):
             expected_size = local_lora.stat().st_size
-            check = await tunnel.run_remote(
+            check = await pod.run_remote(
                 f"if [ \"$(stat -c%s '{remote_file}' 2>/dev/null || echo 0)\" = '{expected_size}' ]; then echo cached; fi"
             )
             if "cached" in check:
                 return f"scratch/{cache_subdir}/{local_lora.name}"
-        await tunnel.rsync_upload(local_lora, remote_dir)
+        await pod.rsync_upload(local_lora, remote_dir)
         return f"scratch/{cache_subdir}/{local_lora.name}"
 
     @staticmethod
@@ -633,14 +737,16 @@ class ShotDirector:
         cdir.mkdir(parents=True, exist_ok=True)
         master_local = cdir / "master_portrait.png"
 
-        tunnel = self._ensure_cloud_ready()
+        workflow_stem = self.stage_workflow("keyframes")
+        comfy = self.comfy_for(workflow_stem)
+        tunnel = self.tunnel_for(workflow_stem)
         scratch_tag = f"mp_{project_name}_{char_id}_{uuid.uuid4().hex[:6]}"
         remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
 
         try:
-            lora_rel = await self._upload_character_lora(char_name, "flux", scratch_tag)
-            workflow, node_map = self.comfy.load_workflow_and_map("flux_keyframes")
-            patched = self.comfy.patch_workflow(
+            lora_rel = await self._upload_character_lora(char_name, "flux", scratch_tag, tunnel=tunnel)
+            workflow, node_map = comfy.load_workflow_and_map(workflow_stem)
+            patched = comfy.patch_workflow(
                 workflow,
                 node_map,
                 {
@@ -663,8 +769,8 @@ class ShotDirector:
             for end_nid in ("12", "13", "14", "15", "16", "17", "18", "19", "20", "901"):
                 patched.pop(end_nid, None)
             self._bypass_missing_flux_lora_keyframes(patched, lora_rel)
-            await self.comfy.queue_and_wait(patched)
-            await self.comfy.free_vram()
+            await comfy.queue_and_wait(patched)
+            await comfy.free_vram()
             await tunnel.rsync_download(f"{remote_renders}/master_portrait*.png", master_local)
         finally:
             await tunnel.purge_remote(f"/dev/shm/factory_scratch/active_loras/{scratch_tag}")
@@ -719,7 +825,9 @@ class ShotDirector:
             if cand.exists():
                 anchor_local = cand
 
-        tunnel = self._ensure_cloud_ready()
+        workflow_stem = self.stage_workflow("keyframes")
+        comfy = self.comfy_for(workflow_stem)
+        tunnel = self.tunnel_for(workflow_stem)
         scratch_tag = f"kf_{project_name}_{shot_id}_{uuid.uuid4().hex[:6]}"
         remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
 
@@ -738,7 +846,7 @@ class ShotDirector:
                 else None
             )
             lora_rel = await self._upload_character_lora(
-                character_name, "flux", scratch_tag, hf_ref=hf_flux
+                character_name, "flux", scratch_tag, hf_ref=hf_flux, tunnel=tunnel
             )
             # Optional prompt enhancement (OFF by default) for the keyframe stage: i2i when a
             # character/prop reference exists (the model sees it), otherwise t2i.
@@ -771,8 +879,8 @@ class ShotDirector:
                     reference_images=kf_refs,
                 )
                 keyframe_expansion = keyframe_expansion or end_expansion
-            workflow, node_map = self.comfy.load_workflow_and_map("flux_keyframes")
-            patched = self.comfy.patch_workflow(
+            workflow, node_map = comfy.load_workflow_and_map(workflow_stem)
+            patched = comfy.patch_workflow(
                 workflow,
                 node_map,
                 {
@@ -797,7 +905,7 @@ class ShotDirector:
                     patched.pop(end_nid, None)
             self._bypass_missing_flux_lora_keyframes(patched, lora_rel)
             if "missing_" in lora_rel and anchor_local is not None and anchor_local.is_file() and not last_frame_handoff_shot_id:
-                anchor_rel = await self.comfy.upload_image(anchor_local, subfolder=f"scratch/{scratch_tag}")
+                anchor_rel = await comfy.upload_image(anchor_local, subfolder=f"scratch/{scratch_tag}")
                 patched["1"]["inputs"]["unet_name"] = "flux1-kontext-dev-fp8.safetensors"
                 patched["1"]["inputs"]["weight_dtype"] = "default"
                 patched["21"] = {"class_type": "LoadImage", "inputs": {"image": anchor_rel}}
@@ -806,8 +914,8 @@ class ShotDirector:
                 if "6" in patched:
                     patched["6"]["inputs"]["conditioning"] = ["23", 0]
                     patched["6"]["inputs"]["guidance"] = 2.6
-            await self.comfy.queue_and_wait(patched)
-            await self.comfy.free_vram()
+            await comfy.queue_and_wait(patched)
+            await comfy.free_vram()
 
             if not last_frame_handoff_shot_id:
                 await tunnel.rsync_download(f"{remote_renders}/start_frame*.png", start_local)
@@ -877,7 +985,13 @@ class ShotDirector:
         """Re-roll, rebuild with editing suggestions (Kontext-anchored), or mask-inpaint a Start or End keyframe."""
         sdir = self.shot_dir(project_name, shot_id)
         manifest = self.load_shot_manifest(sdir)
-        tunnel = self._ensure_cloud_ready()
+        keyframes_stem = self.stage_workflow("keyframes")
+        repair_stem = self.stage_workflow("repair")
+        # Both stages are owned by the keyframes role today; each is resolved explicitly so a
+        # future role move keeps the repair branch on the right pod.
+        comfy = self.comfy_for(keyframes_stem)
+        comfy_repair = self.comfy_for(repair_stem)
+        tunnel = self.tunnel_for(keyframes_stem)
         scratch_tag = f"rkf_{project_name}_{shot_id}_{uuid.uuid4().hex[:6]}"
         remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
 
@@ -898,7 +1012,7 @@ class ShotDirector:
         try:
             hf_flux = next((c.hf_flux_lora for c in manifest.characters if c.hf_flux_lora), None)
             lora_rel = await self._upload_character_lora(
-                manifest.character_name, "flux", scratch_tag, hf_ref=hf_flux
+                manifest.character_name, "flux", scratch_tag, hf_ref=hf_flux, tunnel=tunnel
             )
             if (mask_image_path or mask_target_text) and target_path.exists():
                 await tunnel.rsync_upload(target_path, remote_renders)
@@ -907,9 +1021,9 @@ class ShotDirector:
                     safe_mask = resolve_safe_path(mask_image_path, self.settings, must_exist=True)
                     await tunnel.rsync_upload(safe_mask, remote_renders)
                     mask_rel = f"scratch/{scratch_tag}/{safe_mask.name}"
-                wf, nm = self.comfy.load_workflow_and_map("flux_frame_repair")
+                wf, nm = comfy_repair.load_workflow_and_map(repair_stem)
                 capped_fill = min(0.50, manifest.keyframes.lora_strength)
-                patched = self.comfy.patch_workflow(
+                patched = comfy_repair.patch_workflow(
                     wf,
                     nm,
                     {
@@ -944,11 +1058,11 @@ class ShotDirector:
                 else:
                     patched.pop("2", None)
                 self._bypass_missing_flux_lora_repair(patched, lora_rel, repair_engine)
-                await self.comfy.queue_and_wait(patched)
+                await comfy_repair.queue_and_wait(patched)
                 await tunnel.rsync_download(f"{remote_renders}/kf_{which}*.png", target_path)
             else:
-                wf, nm = self.comfy.load_workflow_and_map("flux_keyframes")
-                patched = self.comfy.patch_workflow(
+                wf, nm = comfy.load_workflow_and_map(keyframes_stem)
+                patched = comfy.patch_workflow(
                     wf,
                     nm,
                     {
@@ -978,7 +1092,7 @@ class ShotDirector:
                     )
 
                 self._bypass_missing_flux_lora_keyframes(patched, lora_rel)
-                await self.comfy.queue_and_wait(patched)
+                await comfy.queue_and_wait(patched)
                 file_glob = "start_frame*.png" if which == "start" else "end_frame*.png"
                 await tunnel.rsync_download(f"{remote_renders}/{file_glob}", target_path)
         finally:
@@ -1108,8 +1222,28 @@ class ShotDirector:
             # Hero 25-step dev (CFG=3.0) by default for LTX-2.3 / LTX-2.5; 4-step LightX2V fast mode for Wan 2.2
             resolved_fast_distill = False if active_engine in ("ltx23", "ltx25") else True
 
-        tunnel = self._ensure_cloud_ready()
-        await self.comfy.free_vram(unload_models=unload_models, free_memory=True)
+        workflow_stem = self.stage_workflow("video", active_engine)
+        comfy = self.comfy_for(workflow_stem)
+        tunnel = self.tunnel_for(workflow_stem)
+        await comfy.free_vram(unload_models=unload_models, free_memory=True)
+
+        # Optional structural control (node 301): an explicit ic_lora_name wins, otherwise the
+        # active session's optional_ic_lora applies. None leaves the workflow's node 301 bypassed.
+        active_ic_lora = ic_lora_name if ic_lora_name is not None else self.resolve_ic_lora(active_engine)
+        if active_ic_lora:
+            # Union control is only *real* control with a control video (depth/canny/pose) fed as an
+            # IC-LoRA guide, which the workflow does not author yet. Record the caveat rather than
+            # letting a LoRA-only run read as structural control.
+            self._append_render_log(
+                sdir,
+                {
+                    "structural_control": active_ic_lora,
+                    "warning": (
+                        "IC-LoRA applied without a control video: union control needs a "
+                        "depth/canny/pose guide; expect a bias, not structural control."
+                    ),
+                },
+            )
 
         # Bible intent vs render length. The shot is *cut* to the bible duration; the render is
         # deliberately longer by the studio buffer (+2 s by default) so the editor trims down to the
@@ -1185,7 +1319,7 @@ class ShotDirector:
 
         try:
             start_local = Path(manifest.keyframes.start_frame_path)
-            start_rel = await self.comfy.upload_image(start_local, subfolder=f"scratch/{scratch_tag}")
+            start_rel = await comfy.upload_image(start_local, subfolder=f"scratch/{scratch_tag}")
 
             if active_engine in ("ltx23", "ltx25"):
                 explicit_lora = next((c.ltx_lora_path for c in manifest.characters if c.ltx_lora_path), None)
@@ -1197,6 +1331,7 @@ class ShotDirector:
                         scratch_tag,
                         explicit_lora_path=explicit_lora,
                         hf_ref=hf_ltx,
+                        tunnel=tunnel,
                     )
                 else:
                     lora_rel = f"scratch/{scratch_tag}/missing_ltx23.safetensors"
@@ -1206,7 +1341,7 @@ class ShotDirector:
                 use_flf2v = has_end_frame if enable_flf2v_guides is None else (enable_flf2v_guides and has_end_frame)
                 end_rel = start_rel
                 if use_flf2v and manifest.keyframes.end_frame_path:
-                    end_rel = await self.comfy.upload_image(
+                    end_rel = await comfy.upload_image(
                         Path(manifest.keyframes.end_frame_path),
                         subfolder=f"scratch/{scratch_tag}",
                     )
@@ -1214,11 +1349,8 @@ class ShotDirector:
                 steps_stage1 = 8 if resolved_fast_distill else 25
                 cfg_stage1 = 1.0 if resolved_fast_distill else 3.0
                 distilled_strength = 0.6 if resolved_fast_distill else 0.0
-                ltx_workflow = (
-                    "ltx25_video_from_keyframes" if active_engine == "ltx25" else "ltx23_video_from_keyframes"
-                )
-                wf, nm = self.comfy.load_workflow_and_map(ltx_workflow)
-                patched = self.comfy.patch_workflow(
+                wf, nm = comfy.load_workflow_and_map(workflow_stem)
+                patched = comfy.patch_workflow(
                     wf,
                     nm,
                     {
@@ -1228,7 +1360,7 @@ class ShotDirector:
                         "negative_prompt": manifest.negative_prompt,
                         "character_ltx23_lora": lora_rel,
                         "lora_strength": active_lora_strength,
-                        "ic_lora_name": ic_lora_name or "unused_ic.safetensors",
+                        "ic_lora_name": active_ic_lora or "unused_ic.safetensors",
                         "ic_lora_strength": ic_lora_strength,
                         "distilled_lora_strength": distilled_strength,
                         "distilled_stage2_strength": stage2_strength_value,
@@ -1258,7 +1390,7 @@ class ShotDirector:
                 self._apply_ltx_lora_routing(
                     patched,
                     fast_distill=resolved_fast_distill,
-                    has_ic_lora=bool(ic_lora_name),
+                    has_ic_lora=bool(active_ic_lora),
                     has_character_lora=("missing_" not in lora_rel),
                     stage2_distilled=stage2_keep_distilled,
                 )
@@ -1272,7 +1404,7 @@ class ShotDirector:
                 end_rel = start_rel
                 if has_end_frame and manifest.keyframes.end_frame_path:
                     end_local = Path(manifest.keyframes.end_frame_path)
-                    end_rel = await self.comfy.upload_image(end_local, subfolder=f"scratch/{scratch_tag}")
+                    end_rel = await comfy.upload_image(end_local, subfolder=f"scratch/{scratch_tag}")
 
                 driving_rel = f"scratch/{scratch_tag}/unused.mp4"
                 fun_strength = 0.0
@@ -1289,6 +1421,7 @@ class ShotDirector:
                         "wan22",
                         scratch_tag,
                         explicit_lora_path=explicit_wan_lora,
+                        tunnel=tunnel,
                     )
                 else:
                     lora_rel = f"scratch/{scratch_tag}/missing_wan22.safetensors"
@@ -1297,8 +1430,8 @@ class ShotDirector:
                 lightx2v = 1.0 if resolved_fast_distill else 0.0
                 cfg = 1.0 if resolved_fast_distill else 3.5
 
-                wf, nm = self.comfy.load_workflow_and_map("wan22_video_from_keyframes")
-                patched = self.comfy.patch_workflow(
+                wf, nm = comfy.load_workflow_and_map(workflow_stem)
+                patched = comfy.patch_workflow(
                     wf,
                     nm,
                     {
@@ -1381,6 +1514,7 @@ class ShotDirector:
                 "stage2_distilled": stage2_keep_distilled if active_engine in ("ltx23", "ltx25") else None,
                 "diagnostic_stage1_decode": diagnostic_stage1_decode,
                 "ltx_frames": ltx_frames if active_engine in ("ltx23", "ltx25") else None,
+                "structural_control": active_ic_lora or None,
                 "graph": self._summarize_workflow(patched),
             }
             self._register_render(sdir, render_params, patched)
@@ -1399,7 +1533,7 @@ class ShotDirector:
                     )
                 except Exception:  # noqa: BLE001
                     pass
-            await self.comfy.queue_and_wait(patched)
+            await comfy.queue_and_wait(patched)
             if active_engine in ("ltx23", "ltx25") and hasattr(tunnel, "run_remote"):
                 m_remote = (
                     await tunnel.run_remote(
@@ -1518,21 +1652,23 @@ class ShotDirector:
         extract_single_frame(safe_video, frame_index - 1, seam_ref_png)
         extract_single_frame(safe_video, frame_index, raw_png)
 
-        tunnel = self._ensure_cloud_ready()
+        workflow_stem = self.stage_workflow("repair")
+        comfy = self.comfy_for(workflow_stem)
+        tunnel = self.tunnel_for(workflow_stem)
         scratch_tag = f"rep_{ckpt_id}_{uuid.uuid4().hex[:6]}"
         remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
 
         try:
             await tunnel.rsync_upload(raw_png, remote_renders)
-            lora_rel = await self._upload_character_lora(character_name, "flux", scratch_tag)
+            lora_rel = await self._upload_character_lora(character_name, "flux", scratch_tag, tunnel=tunnel)
             mask_rel = f"scratch/{scratch_tag}/unused_mask.png"
             if mask_image_path:
                 safe_mask = resolve_safe_path(mask_image_path, self.settings, must_exist=True)
                 await tunnel.rsync_upload(safe_mask, remote_renders)
                 mask_rel = f"scratch/{scratch_tag}/{safe_mask.name}"
 
-            wf, nm = self.comfy.load_workflow_and_map("flux_frame_repair")
-            patched = self.comfy.patch_workflow(
+            wf, nm = comfy.load_workflow_and_map(workflow_stem)
+            patched = comfy.patch_workflow(
                 wf,
                 nm,
                 {
@@ -1564,7 +1700,7 @@ class ShotDirector:
                 for fill_nid in ("12", "13"):
                     patched.pop(fill_nid, None)
             self._bypass_missing_flux_lora_repair(patched, lora_rel, repair_engine)
-            await self.comfy.queue_and_wait(patched)
+            await comfy.queue_and_wait(patched)
             await tunnel.rsync_download(f"{remote_renders}/frame_repaired*.png", repaired_png)
         finally:
             await tunnel.purge_remote(f"/dev/shm/factory_scratch/active_loras/{scratch_tag}")
@@ -1661,7 +1797,7 @@ class ShotDirector:
         *,
         checkpoint_dir: str | None = None,
         character_name: str,
-        mode: Literal["carry", "pivot", "lipsync"],
+        mode: Literal["carry", "pivot"],
         continuation_prompt: str | None = None,
         audio_wav_path: str | None = None,
         end_keyframe_prompt: str | None = None,
@@ -1676,7 +1812,12 @@ class ShotDirector:
         source_video_path: str | None = None,
         use_fast_distill_lora: bool = False,
     ) -> BranchRecord:
-        """Continue forward from Frame K via Wan 2.2, LTX-2.3, or LatentSync bypass."""
+        """Continue forward from Frame K via Wan 2.2 (the continue stage) or LTX-2.3/2.5 (video).
+
+        The LatentSync lip-sync bypass was removed (C2): it forced the Wan pod to carry a node pack
+        it does not stage, and joint-audio engines now speak in the render itself. A supplied
+        ``audio_wav_path`` is still honoured, as the audio track muxed onto the stitched branch.
+        """
         shot_manifest: ShotManifest | None = None
         if project_name and shot_id:
             sdir = self.shot_dir(project_name, shot_id)
@@ -1709,11 +1850,16 @@ class ShotDirector:
 
         if mode == "pivot" and not continuation_prompt:
             raise ValueError("continuation_prompt is required when mode='pivot'.")
-        if mode == "lipsync" and not audio_wav_path:
-            raise ValueError("audio_wav_path is required when mode='lipsync'.")
 
-        tunnel = self._ensure_cloud_ready()
-        await self.comfy.free_vram(unload_models=True, free_memory=True)
+        continue_stem = self.stage_workflow("continue")
+        ltx_stem = (
+            self.stage_workflow("video", active_engine) if active_engine in ("ltx23", "ltx25") else None
+        )
+        # The Wan branches run the continue stage; the LTX branch runs the video stage on the
+        # active engine. Resolve the continue pod as the default and rebind it in the LTX branch.
+        comfy = self.comfy_for(continue_stem)
+        tunnel = self.tunnel_for(continue_stem)
+        await comfy.free_vram(unload_models=True, free_memory=True)
 
         desired_total = target_total_frames or checkpoint.total_source_frames
         remaining_frames = max(1, desired_total - checkpoint.frame_index)
@@ -1725,48 +1871,26 @@ class ShotDirector:
         scratch_tag = f"cont_{branch_id}"
         remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
         wan_frames_req: int | None = None
+        # A supplied voice track is muxed onto the stitched branch (no lip re-synthesis).
         safe_wav: Path | None = None
+        if audio_wav_path:
+            safe_wav = resolve_safe_path(audio_wav_path, self.settings, must_exist=True)
 
         try:
-            if mode == "lipsync":
-                safe_wav = resolve_safe_path(audio_wav_path or "", self.settings, must_exist=True)
-                wav_info = probe_media_info(safe_wav)
-                wav_frames = max(1, round(float(wav_info["duration_sec"]) * checkpoint.fps))
-                remaining_frames = max(remaining_frames, wav_frames)
-
-                raw_tail = ckpt_path / f".src_tail_{branch_id}.mkv"
-                slice_lossless_tail(Path(checkpoint.source_video_path), checkpoint.frame_index, raw_tail)
-                await tunnel.rsync_upload(raw_tail, remote_renders)
-                await tunnel.rsync_upload(safe_wav, remote_renders)
-                wf, nm = self.comfy.load_workflow_and_map("wan22_frame_continue")
-                patched = self.comfy.patch_workflow(
-                    wf,
-                    nm,
-                    {
-                        "lipsync_tail_video": f"scratch/{scratch_tag}/{raw_tail.name}",
-                        "lipsync_audio_wav": f"scratch/{scratch_tag}/{safe_wav.name}",
-                        "lipsync_seed": seed,
-                        "lipsync_prefix": f"scratch/{scratch_tag}/branch_lipsync",
-                    },
-                )
-                # Strip Wan 2.2 nodes so ComfyUI only executes the LatentSync bypass subgraph
-                for wan_node_id in [str(i) for i in range(1, 19)]:
-                    patched.pop(wan_node_id, None)
-                await self.comfy.queue_and_wait(patched)
-                await tunnel.rsync_download(f"{remote_renders}/branch_lipsync*.mkv", tail_local)
-                raw_tail.unlink(missing_ok=True)
-            elif active_engine in ("ltx23", "ltx25"):
+            if active_engine in ("ltx23", "ltx25"):
+                comfy = self.comfy_for(ltx_stem)
+                tunnel = self.tunnel_for(ltx_stem)
                 ltx_frames_req = compute_ltx_shot_frames(remaining_frames / max(checkpoint.fps, 1.0), fps=int(checkpoint.fps or 24))
                 wan_frames_req = ltx_frames_req
                 repaired_local = Path(checkpoint.repaired_frame_path or checkpoint.raw_frame_path)
-                start_rel = await self.comfy.upload_image(repaired_local, subfolder=f"scratch/{scratch_tag}")
+                start_rel = await comfy.upload_image(repaired_local, subfolder=f"scratch/{scratch_tag}")
                 explicit_lora = (
                     next((c.ltx_lora_path for c in shot_manifest.characters if c.ltx_lora_path), None)
                     if shot_manifest
                     else None
                 )
                 lora_rel = await self._upload_character_lora(
-                    character_name, "ltx23", scratch_tag, explicit_lora_path=explicit_lora
+                    character_name, "ltx23", scratch_tag, explicit_lora_path=explicit_lora, tunnel=tunnel
                 )
                 src_info = probe_media_info(Path(checkpoint.source_video_path))
                 w_out = int(src_info.get("width") or 1280)
@@ -1787,11 +1911,8 @@ class ShotDirector:
                 steps_stage1 = 8 if use_fast_distill_lora else 25
                 cfg_stage1 = 1.0 if use_fast_distill_lora else 3.0
                 distilled_strength = 0.6 if use_fast_distill_lora else 0.0
-                ltx_workflow = (
-                    "ltx25_video_from_keyframes" if active_engine == "ltx25" else "ltx23_video_from_keyframes"
-                )
-                wf, nm = self.comfy.load_workflow_and_map(ltx_workflow)
-                patched = self.comfy.patch_workflow(
+                wf, nm = comfy.load_workflow_and_map(ltx_stem)
+                patched = comfy.patch_workflow(
                     wf,
                     nm,
                     {
@@ -1831,7 +1952,7 @@ class ShotDirector:
                     stage2_distilled=True,
                 )
                 self._apply_diagnostic_nodes(patched, enabled=False, scratch_tag=scratch_tag)
-                await self.comfy.queue_and_wait(patched)
+                await comfy.queue_and_wait(patched)
                 t_remote = ""
                 if hasattr(tunnel, "run_remote"):
                     t_remote = (
@@ -1845,9 +1966,9 @@ class ShotDirector:
                 wan_frames_req, keep_tail = compute_wan_continuation_frames(remaining_frames)
                 repaired_local = Path(checkpoint.repaired_frame_path or checkpoint.raw_frame_path)
                 await tunnel.rsync_upload(repaired_local, remote_renders)
-                lora_rel = await self._upload_character_lora(character_name, "wan22", scratch_tag)
-                wf, nm = self.comfy.load_workflow_and_map("wan22_frame_continue")
-                patched = self.comfy.patch_workflow(
+                lora_rel = await self._upload_character_lora(character_name, "wan22", scratch_tag, tunnel=tunnel)
+                wf, nm = comfy.load_workflow_and_map(continue_stem)
+                patched = comfy.patch_workflow(
                     wf,
                     nm,
                     {
@@ -1863,13 +1984,10 @@ class ShotDirector:
                         "tail_lossless_prefix": f"scratch/{scratch_tag}/branch_tail",
                     },
                 )
-                # Strip LatentSync nodes so ComfyUI only executes the Wan 2.2 MoE continuation subgraph
-                for ls_node_id in ("19", "20", "21", "22"):
-                    patched.pop(ls_node_id, None)
                 if "missing_" in lora_rel and "9" in patched and "11" in patched:
                     patched["11"]["inputs"]["model"] = patched["9"]["inputs"]["model"]
                     patched.pop("9", None)
-                await self.comfy.queue_and_wait(patched)
+                await comfy.queue_and_wait(patched)
                 await tunnel.rsync_download(f"{remote_renders}/branch_tail*.mkv", tail_local)
         finally:
             await tunnel.purge_remote(f"/dev/shm/factory_scratch/active_loras/{scratch_tag}")
@@ -1960,14 +2078,18 @@ class ShotDirector:
                 cmd_concat.append("-an")
             cmd_concat.append(str(raw_cut))
             subprocess.run(cmd_concat, check=True)
-            if self.tunnel is not None and (apply_rife or add_mmaudio_prompt):
+            post_stem = self.stage_workflow("post")
+            has_post_pod = bool(self.fleet) or self.tunnel is not None
+            if has_post_pod and (apply_rife or add_mmaudio_prompt):
+                comfy_post = self.comfy_for(post_stem)
+                tunnel_post = self.tunnel_for(post_stem)
                 scratch_tag = f"exp_{project_name}_{uuid.uuid4().hex[:6]}"
                 remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
                 try:
                     info = probe_media_info(raw_cut)
-                    await self.tunnel.rsync_upload(raw_cut, remote_renders)
-                    wf, nm = self.comfy.load_workflow_and_map("post_export")
-                    patched = self.comfy.patch_workflow(
+                    await tunnel_post.rsync_upload(raw_cut, remote_renders)
+                    wf, nm = comfy_post.load_workflow_and_map(post_stem)
+                    patched = comfy_post.patch_workflow(
                         wf,
                         nm,
                         {
@@ -1979,10 +2101,10 @@ class ShotDirector:
                             "export_prefix": f"scratch/{scratch_tag}/final_export",
                         },
                     )
-                    await self.comfy.queue_and_wait(patched)
-                    await self.tunnel.rsync_download(f"{remote_renders}/final_export*.mp4", final_cut)
+                    await comfy_post.queue_and_wait(patched)
+                    await tunnel_post.rsync_download(f"{remote_renders}/final_export*.mp4", final_cut)
                 finally:
-                    await self.tunnel.purge_remote(remote_renders)
+                    await tunnel_post.purge_remote(remote_renders)
             else:
                 cmd_final = [FFMPEG_BIN, "-y", "-v", "error", "-i", str(raw_cut), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17"]
                 if has_audio_all:

@@ -241,7 +241,7 @@ async def test_keyframe_gate_and_pause_and_pivot_flow(tmp_path: Path) -> None:
     assert probe_media_info(Path(ckpt.locked_prefix_path))["frame_count"] == 45
     assert ckpt.seam_continuity_score is not None and 0.0 <= ckpt.seam_continuity_score <= 1.0
 
-    # 5. Continue forward (pivot + lipsync)
+    # 5. Continue forward (pivot, then carry with a voice track)
     pivot_branch = await director.continue_from_repaired_frame(
         checkpoint_dir=ckpt.checkpoint_dir,
         character_name="elena",
@@ -253,16 +253,18 @@ async def test_keyframe_gate_and_pause_and_pivot_flow(tmp_path: Path) -> None:
     assert pivot_branch.tail_frames_kept == 36
     assert Path(pivot_branch.branched_preview_path).exists()
 
+    # C2: the LatentSync bypass is gone; a supplied voice track is still muxed onto the branch.
     wav_file = settings.voices_dir / "line_01.wav"
     _make_synthetic_wav(wav_file, duration_sec=2.0)
-    lip_branch = await director.continue_from_repaired_frame(
+    carry_branch = await director.continue_from_repaired_frame(
         checkpoint_dir=ckpt.checkpoint_dir,
         character_name="elena",
-        mode="lipsync",
+        mode="carry",
         audio_wav_path=str(wav_file),
     )
-    assert lip_branch.mode == "lipsync"
-    assert Path(lip_branch.branched_preview_path).exists()
+    assert carry_branch.mode == "carry"
+    assert carry_branch.audio_wav_path == str(wav_file)
+    assert Path(carry_branch.branched_preview_path).exists()
     assert len(tunnel.purged_paths) > 0
 
 

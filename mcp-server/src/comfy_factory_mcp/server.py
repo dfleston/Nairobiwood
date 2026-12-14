@@ -689,13 +689,13 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
     @mcp.tool(
         name="continue_from_repaired_frame",
         title="Continue Branch From Frame K",
-        description="Continue forward from repaired Frame K via carry, pivot (Wan 2.2 4k+1), or lipsync (LatentSync).",
+        description="Continue forward from repaired Frame K: carry/pivot on Wan 2.2 (4k+1), or the LTX video stage when the shot's engine is LTX.",
         meta=INLINE_META,
     )
     async def continue_from_repaired_frame(
         checkpoint_dir: str,
         character_name: str,
-        mode: Literal["carry", "pivot", "lipsync"],
+        mode: Literal["carry", "pivot"],
         continuation_prompt: str | None = None,
         audio_wav_path: str | None = None,
         end_keyframe_prompt: str | None = None,

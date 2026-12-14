@@ -76,29 +76,5 @@
     "input_key": "filename_prefix",
     "type": "string",
     "description": "Output filename prefix for lossless continuation tail"
-  },
-  "lipsync_tail_video": {
-    "node_id": "19",
-    "input_key": "video",
-    "type": "string",
-    "description": "Tail clip K..N for LatentSync mode"
-  },
-  "lipsync_audio_wav": {
-    "node_id": "20",
-    "input_key": "audio",
-    "type": "string",
-    "description": "Dialogue .wav file for LatentSync mode"
-  },
-  "lipsync_seed": {
-    "node_id": "21",
-    "input_key": "seed",
-    "type": "integer",
-    "description": "LatentSync seed"
-  },
-  "lipsync_prefix": {
-    "node_id": "22",
-    "input_key": "filename_prefix",
-    "type": "string",
-    "description": "Output filename prefix for lossless lip-synced tail"
   }
 }

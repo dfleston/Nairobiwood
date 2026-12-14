@@ -4,6 +4,7 @@
   "stages": [
     {
       "id": "keyframes",
+      "default": true,
       "label": "Keyframes - start frame (T2I) + Kontext-anchored end frame",
       "stage": "keyframes",
       "role": "keyframes",
@@ -16,6 +17,7 @@
     },
     {
       "id": "repair",
+      "default": true,
       "label": "Masked frame repair (Florence-2 phrase grounding -> SAM 2.1 -> Kontext/Fill inpaint)",
       "stage": "repair",
       "role": "keyframes",
@@ -28,6 +30,7 @@
     },
     {
       "id": "video-ltx25",
+      "default": true,
       "label": "Video - LTX-2.5 22B joint audio-video, two-stage",
       "stage": "video",
       "role": "video-ltx25",
@@ -45,6 +48,7 @@
     },
     {
       "id": "video-ltx23",
+      "default": false,
       "label": "Video - LTX-2.3 22B joint audio-video, two-stage",
       "stage": "video",
       "role": "video-ltx23",
@@ -57,11 +61,11 @@
       ],
       "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
       "models_missing_acknowledged": [],
-      "models_optional": ["ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"],
-      "notes": "The union-control IC-LoRA (structural/pose control, node 301) is an opt-in: the workflow bypasses it unless supplied, so it is not staged by default. C1 wires it as a loadable option."
+      "notes": "The union-control IC-LoRA (structural/pose control, node 301) is now a staged `optional: true` manifest entry, so a failed pull is skipped rather than failing the boot; the workflow still bypasses node 301 unless an ic_lora_name is supplied (C1). Union control only becomes real control with a control video (depth/canny/pose) fed as an IC-LoRA guide, which the workflow does not author yet."
     },
     {
       "id": "video-wan22",
+      "default": false,
       "label": "Video - Wan 2.2 14B MoE I2V/FLF2V (legacy engine, chained from FLUX keyframes)",
       "stage": "video",
       "role": "video-wan22",
@@ -78,6 +82,7 @@
     },
     {
       "id": "continue",
+      "default": true,
       "label": "Continue - Pause-and-Pivot tail regeneration from a repaired frame",
       "stage": "continue",
       "role": "video-wan22",
@@ -90,6 +95,7 @@
     },
     {
       "id": "post",
+      "default": true,
       "label": "Post - RIFE frame interpolation (+ MMAudio foley for engines without native audio)",
       "stage": "post",
       "role": "post",
@@ -106,6 +112,7 @@
     },
     {
       "id": "character-board",
+      "default": false,
       "label": "Character turnaround board (zero-LoRA secondary cast)",
       "stage": "keyframes",
       "role": "video-ltx23",

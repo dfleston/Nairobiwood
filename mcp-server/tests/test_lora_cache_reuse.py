@@ -65,11 +65,12 @@ async def test_upload_character_lora_delegates_when_hf_ref_given(tmp_path: Path,
     workflows_dir = Path(__file__).resolve().parents[2] / "workflows"
     settings = FactorySettings(factory_data_dir=tmp_path / "factory")
     ensure_data_dirs(settings)
-    director = ShotDirector(settings, ComfyUIClient(workflows_dir), tunnel=None)  # type: ignore[arg-type]
+    tunnel = _CachingTunnel()
+    director = ShotDirector(settings, ComfyUIClient(workflows_dir), tunnel=tunnel)  # type: ignore[arg-type]
 
     seen: dict[str, str] = {}
 
-    async def fake_fetch(self, hf_ref: str, character_name: str) -> str:  # noqa: ANN001
+    async def fake_fetch(self, hf_ref: str, character_name: str, *, tunnel=None) -> str:  # noqa: ANN001
         seen["ref"], seen["char"] = hf_ref, character_name
         return f"scratch/session_cache/{character_name}/x.safetensors"
 

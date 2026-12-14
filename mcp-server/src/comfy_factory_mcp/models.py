@@ -127,6 +127,8 @@ class BranchRecord(BaseModel):
     """A single continuation branch created from a Frame K checkpoint."""
 
     branch_id: str
+    # "lipsync" is legacy read-only: C2 removed the LatentSync bypass, but existing
+    # checkpoint.json files may still record it.
     mode: Literal["carry", "pivot", "lipsync"]
     continuation_prompt: str | None = None
     end_keyframe_prompt: str | None = None
