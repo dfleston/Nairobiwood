@@ -60,6 +60,72 @@ def compute_ltx_shot_frames(duration_sec: float, fps: int = 24) -> int:
     return max(9, math.ceil((raw - 1) / 8) * 8 + 1)
 
 
+MAX_SHOT_LENGTH_BUFFER_SEC = 30.0
+
+
+def resolve_render_duration(
+    bible_duration_sec: float,
+    buffer_sec: float,
+    *,
+    audio_duration_sec: float | None = None,
+) -> float:
+    """Return the duration to actually render: the bible length + the studio buffer.
+
+    The bible duration is the length the shot is *cut* to; the render is deliberately longer so the
+    editor can trim down to the beat instead of us re-rendering. A supplied voice track must fit
+    inside the render, so it floors the result.
+    """
+    buffer = float(buffer_sec)
+    if buffer < 0:
+        raise ValueError(f"length_buffer_sec must be >= 0, got {buffer}.")
+    if buffer > MAX_SHOT_LENGTH_BUFFER_SEC:
+        raise ValueError(
+            f"length_buffer_sec={buffer} is unreasonably large (max {MAX_SHOT_LENGTH_BUFFER_SEC} s)."
+        )
+    render = float(bible_duration_sec) + buffer
+    if audio_duration_sec is not None and float(audio_duration_sec) > 0:
+        render = max(render, float(audio_duration_sec))
+    return render
+
+
+# The short 3-step Stage-2 refine schedule is only valid with the distilled LoRA loaded.
+STAGE2_SIGMAS_DISTILLED = "0.85, 0.7250, 0.4219, 0.0"
+
+
+def compute_stage2_sigmas(steps: int, start_sigma: float = 0.85) -> str:
+    """Build a Stage-2 refine sigma schedule (linear in sigma) for a full dev model.
+
+    The template's 3-step Stage-2 schedule is only valid when the distilled LoRA makes a
+    3-step denoise meaningful. On a full dev model the refine must run more steps from
+    ``start_sigma``; this returns a comma-joined descending schedule ending in 0.0
+    (e.g. steps=10, start=0.85 -> "0.8500, 0.7650, 0.6800, ... 0.0850, 0.0").
+    """
+    n = max(2, int(steps))
+    sigmas = [round(start_sigma * (n - i) / n, 4) for i in range(n)]
+    return ", ".join(f"{s:.4f}" for s in sigmas) + ", 0.0"
+
+
+def resolve_stage2_schedule(
+    mode: str = "distilled",
+    steps: int | None = None,
+    cfg: float | None = None,
+    sigmas: str | None = None,
+) -> tuple[str, float, bool]:
+    """Resolve ``(sigmas_string, cfg, keep_stage2_distilled)`` for a Stage-2 refine mode.
+
+    - ``distilled``  : node 42 (distilled LoRA) stays wired; 3-step schedule; CFG 1.0.
+    - ``dev_refine`` : node 42 bypassed (full dev model); longer schedule from 0.85; CFG 2.0.
+    - ``baseline``   : pre-fix behaviour (3-step schedule, dev model, CFG 1.0) for A/B.
+
+    Explicit ``steps`` / ``cfg`` / ``sigmas`` override the per-mode defaults.
+    """
+    if mode == "dev_refine":
+        return (sigmas or compute_stage2_sigmas(steps or 10, 0.85), (cfg if cfg is not None else 2.0), False)
+    if mode == "baseline":
+        return (sigmas or STAGE2_SIGMAS_DISTILLED, (cfg if cfg is not None else 1.0), False)
+    return (sigmas or STAGE2_SIGMAS_DISTILLED, (cfg if cfg is not None else 1.0), True)
+
+
 # Remote helper: download a character LoRA from a private HF repo INTO pod scratch.
 HF_FETCH_LORA_SCRIPT = '''\
 import os, shutil, sys
@@ -337,6 +403,12 @@ class ShotDirector:
             "distilled_lora": inp("2", "lora_name"),
             "character_lora": inp("3", "lora_name"),
             "ic_lora": inp("301", "lora_name"),
+            "distilled_lora_stage2": inp("42", "lora_name"),
+            "distilled_stage2_strength": inp("42", "strength_model"),
+            "sigmas_stage2": inp("30", "sigmas"),
+            "cfg_stage2": inp("31", "cfg"),
+            "stage2_model": inp("31", "model"),
+            "diagnostic_stage1": "52" in patched,
             "vram_unload_node": "950" in patched,
             "classes": sorted({c for c in classes if c}),
         }
@@ -367,6 +439,81 @@ class ShotDirector:
                         inputs[key] = [remap[val[0]], val[1]]
         for nid in ("9", "40", "41"):
             patched.pop(nid, None)
+
+    @staticmethod
+    def _apply_ltx_lora_routing(
+        patched: dict[str, Any],
+        *,
+        fast_distill: bool,
+        has_ic_lora: bool,
+        has_character_lora: bool,
+        stage2_distilled: bool,
+    ) -> None:
+        """Wire the LTX LoRA graph for the chosen mode — the single source of truth.
+
+        Node 2   = fast distill (Stage-1 8-step); bypassed whenever the run is not fast.
+        Node 3   = character LoRA; bypassed when none is loaded.
+        Node 301 = IC-LoRA; bypassed when none is supplied.
+        Node 42  = Stage-2 refine distill; kept ONLY when ``stage2_distilled`` is on and the
+                   run is not fast (fast already carries distilled through node 2 in the
+                   shared chain, so keeping 42 there would double-apply).
+
+        ``_bypass_lora_model_node`` rewires *every* consumer of a removed node (including
+        node 42's own ``model`` input), so the traces hold: Hero -> Stage-1 ``301->3->1``,
+        Stage-2 ``42->301->3->1``; Fast -> both stages ``2->1``.
+        """
+        if not has_ic_lora:
+            ShotDirector._bypass_lora_model_node(patched, "301")
+        if not has_character_lora:
+            ShotDirector._bypass_lora_model_node(patched, "3")
+        if not fast_distill:
+            ShotDirector._bypass_lora_model_node(patched, "2")
+        if fast_distill or not stage2_distilled:
+            ShotDirector._bypass_lora_model_node(patched, "42")
+
+    @staticmethod
+    def _apply_diagnostic_nodes(patched: dict[str, Any], *, enabled: bool, scratch_tag: str) -> None:
+        """Keep or remove the Stage-1 diagnostic decode branch (nodes 50/51/52).
+
+        Node 52 is an *output* node, so it must be removed — not just 50/51 — when the
+        diagnostic is off, or ComfyUI still executes the decode branch and writes a file.
+        """
+        if enabled:
+            if "52" in patched:
+                patched["52"]["inputs"]["filename_prefix"] = f"scratch/{scratch_tag}/stage1_preview"
+            return
+        for nid in ("50", "51", "52"):
+            patched.pop(nid, None)
+
+    @staticmethod
+    def _append_render_log(sdir: Path, extra: dict[str, Any]) -> None:
+        """Append an extra line to <shot>/render_log.jsonl (post-render diagnostics)."""
+        with (sdir / "render_log.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(extra, ensure_ascii=False) + "\n")
+
+    async def _capture_lora_warnings(self) -> list[str]:
+        """Best-effort surface of ComfyUI's LoRA-load warnings after a render.
+
+        On an int8/convrot transformer a bf16 LoRA can be silently ignored (the render
+        proceeds with the LoRA doing nothing), which would make a LoRA A/B meaningless.
+        We read ComfyUI's server log and keep any LoRA-related warning lines.
+        """
+        getter = getattr(self.comfy, "recent_log_text", None)
+        if getter is None:
+            return []
+        try:
+            text = await getter()
+        except Exception:  # noqa: BLE001
+            return []
+        hits: list[str] = []
+        for line in (text or "").splitlines():
+            low = line.lower()
+            if "lora" in low and any(
+                tok in low
+                for tok in ("not loaded", "not fully", "failed to load", "skipped", "ignored", "unexpected", "mismatch")
+            ):
+                hits.append(line.strip())
+        return hits[:20]
 
     async def generate_character_portrait(
         self,
@@ -804,11 +951,30 @@ class ShotDirector:
         ic_lora_name: str | None = None,
         ic_lora_strength: float = 0.85,
         load_character_lora: bool = True,
+        stage2_mode: Literal["distilled", "dev_refine", "baseline"] = "distilled",
+        stage2_steps: int | None = None,
+        stage2_cfg: float | None = None,
+        stage2_sigmas: str | None = None,
+        stage2_strength: float | None = None,
+        diagnostic_stage1_decode: bool = False,
+        length_buffer_sec: float | None = None,
     ) -> ShotManifest:
         """Approve Start/End keyframes, free temporary VRAM cache, and render Wan 2.2 or LTX-2.3 video.
 
         Set ``load_character_lora=False`` to render with no character LoRA (the character LoRA node is
         bypassed); used for zero-LoRA engine/container validation runs.
+
+        LTX Stage-2 refine control (``stage2_mode``): ``distilled`` keeps the Stage-2 distilled LoRA
+        wired (node 42) for the 3-step schedule; ``dev_refine`` bypasses it and lengthens the refine
+        (~``stage2_steps`` from 0.85, CFG ~2); ``baseline`` reproduces the pre-fix behaviour for A/B.
+        ``stage2_strength`` sweeps the Stage-2 distilled LoRA strength (default 0.6).
+        ``diagnostic_stage1_decode`` keeps a default-off Stage-1 decode/preview branch (nodes 50/51/52)
+        and downloads ``<shot>_stage1_preview.mp4`` beside the final.
+
+        ``duration_sec`` is the BIBLE duration (the length the shot is cut to). The render is
+        deliberately longer by ``length_buffer_sec`` (default ``settings.shot_length_buffer_sec``,
+        +2 s) so the editor trims to the beat instead of a re-render; pass ``0`` for an exact-length
+        render. A supplied ``audio_wav_path`` longer than the buffered duration wins.
         """
         sdir = self.shot_dir(project_name, shot_id)
         manifest = self.load_shot_manifest(sdir)
@@ -831,12 +997,24 @@ class ShotDirector:
         tunnel = self._ensure_cloud_ready()
         await self.comfy.free_vram(unload_models=unload_models, free_memory=True)
 
-        effective_duration = duration_sec
+        # Bible intent vs render length. The shot is *cut* to the bible duration; the render is
+        # deliberately longer by the studio buffer (+2 s by default) so the editor trims down to the
+        # beat instead of us re-rendering. Applies to every shot, including FLF2V (the tail is
+        # trimmed downstream). Pass length_buffer_sec=0 for an exact-length render.
+        bible_duration = float(duration_sec)
+        buffer_sec = (
+            float(length_buffer_sec)
+            if length_buffer_sec is not None
+            else float(self.settings.shot_length_buffer_sec)
+        )
+        audio_duration: float | None = None
         if audio_wav_path:
             safe_wav = resolve_safe_path(audio_wav_path, self.settings, must_exist=True)
             wav_info = probe_media_info(safe_wav)
-            if float(wav_info["duration_sec"]) > 0:
-                effective_duration = max(duration_sec, float(wav_info["duration_sec"]))
+            audio_duration = float(wav_info["duration_sec"]) or None
+        effective_duration = resolve_render_duration(
+            bible_duration, buffer_sec, audio_duration_sec=audio_duration
+        )
 
         wan_frames = compute_wan_shot_frames(effective_duration, fps=24)
         ltx_frames = compute_ltx_shot_frames(effective_duration, fps=24)
@@ -856,6 +1034,12 @@ class ShotDirector:
                 active_prompt = f'{active_prompt} Speaking clearly: "{active_spoken}"'
             if active_cue and active_cue.lower() not in active_prompt.lower():
                 active_prompt = f"{active_prompt} ({active_cue})"
+
+        # Stage-2 refine knobs (resolved here so they are always defined, LTX or not).
+        stage2_sigmas_value, stage2_cfg_value, stage2_keep_distilled = resolve_stage2_schedule(
+            stage2_mode, stage2_steps, stage2_cfg, stage2_sigmas
+        )
+        stage2_strength_value = stage2_strength if stage2_strength is not None else 0.6
 
         scratch_tag = f"vid_{project_name}_{shot_id}_{uuid.uuid4().hex[:6]}"
         remote_renders = f"/opt/ComfyUI/output/scratch/{scratch_tag}"
@@ -913,6 +1097,10 @@ class ShotDirector:
                         "ic_lora_name": ic_lora_name or "unused_ic.safetensors",
                         "ic_lora_strength": ic_lora_strength,
                         "distilled_lora_strength": distilled_strength,
+                        "distilled_stage2_strength": stage2_strength_value,
+                        "sigmas_stage2": stage2_sigmas_value,
+                        "cfg_stage2": stage2_cfg_value,
+                        "diag_stage1_preview_prefix": f"scratch/{scratch_tag}/stage1_preview",
                         "start_guide_strength_s1": start_guide_strength,
                         "start_guide_strength_s2": start_guide_strength,
                         "end_guide_strength_s1": end_guide_strength,
@@ -933,12 +1121,16 @@ class ShotDirector:
                 )
                 if not use_flf2v:
                     self._bypass_ltx_end_guides(patched)
-                if not ic_lora_name:
-                    self._bypass_lora_model_node(patched, "301")
-                if "missing_" in lora_rel:
-                    self._bypass_lora_model_node(patched, "3")
-                if not resolved_fast_distill:
-                    self._bypass_lora_model_node(patched, "2")
+                self._apply_ltx_lora_routing(
+                    patched,
+                    fast_distill=resolved_fast_distill,
+                    has_ic_lora=bool(ic_lora_name),
+                    has_character_lora=("missing_" not in lora_rel),
+                    stage2_distilled=stage2_keep_distilled,
+                )
+                self._apply_diagnostic_nodes(
+                    patched, enabled=diagnostic_stage1_decode, scratch_tag=scratch_tag
+                )
             else:
                 has_end_frame = bool(
                     manifest.keyframes.end_frame_path and Path(manifest.keyframes.end_frame_path).exists()
@@ -1035,6 +1227,9 @@ class ShotDirector:
                 "project_name": project_name,
                 "shot_id": shot_id,
                 "duration_sec": effective_duration,
+                "bible_duration_sec": bible_duration,
+                "render_duration_sec": effective_duration,
+                "shot_length_buffer_sec": buffer_sec,
                 "fps": 24,
                 "seed": active_seed,
                 "lora_loaded": load_character_lora,
@@ -1042,6 +1237,15 @@ class ShotDirector:
                 "negative_prompt": manifest.negative_prompt,
                 "spoken_text": active_spoken or None,
                 "audio_cue": active_cue or None,
+                "stage2_mode": stage2_mode if active_engine in ("ltx23", "ltx25") else None,
+                "stage2_sigmas": stage2_sigmas_value if active_engine in ("ltx23", "ltx25") else None,
+                "stage2_cfg": stage2_cfg_value if active_engine in ("ltx23", "ltx25") else None,
+                "distilled_stage2_strength": (
+                    stage2_strength_value if active_engine in ("ltx23", "ltx25") else None
+                ),
+                "stage2_distilled": stage2_keep_distilled if active_engine in ("ltx23", "ltx25") else None,
+                "diagnostic_stage1_decode": diagnostic_stage1_decode,
+                "ltx_frames": ltx_frames if active_engine in ("ltx23", "ltx25") else None,
                 "graph": self._summarize_workflow(patched),
             }
             self._register_render(sdir, render_params, patched)
@@ -1076,9 +1280,31 @@ class ShotDirector:
                 ).strip()
                 await tunnel.rsync_download(m_remote or f"{remote_renders}/shot_master*.mkv", master_local)
                 await tunnel.rsync_download(p_remote or f"{remote_renders}/shot_preview*.mp4", preview_local)
+                if diagnostic_stage1_decode:
+                    try:
+                        await tunnel.rsync_download(
+                            f"{remote_renders}/stage1_preview*.mp4",
+                            sdir / f"{shot_id}_stage1_preview.mp4",
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
             else:
                 await tunnel.rsync_download(f"{remote_renders}/shot_master*.mkv", master_local)
                 await tunnel.rsync_download(f"{remote_renders}/shot_preview*.mp4", preview_local)
+
+            if active_engine in ("ltx23", "ltx25"):
+                # A Stage-2 A/B is meaningless if a bf16 LoRA was silently ignored by the
+                # int8/convrot transformer, so record any LoRA-load warning beside the shot.
+                lora_warnings = await self._capture_lora_warnings()
+                if lora_warnings:
+                    self._append_render_log(
+                        sdir,
+                        {
+                            "render_run_id": scratch_tag,
+                            "stage": "lora_load_check",
+                            "lora_warnings": lora_warnings,
+                        },
+                    )
         finally:
             await tunnel.purge_remote(f"/dev/shm/factory_scratch/active_loras/{scratch_tag}")
             await tunnel.purge_remote(remote_renders)
@@ -1099,6 +1325,9 @@ class ShotDirector:
             manifest.audio_cue = active_cue
         manifest.master_video_path = str(master_local)
         manifest.preview_video_path = str(preview_local)
+        # Bible intent is preserved; duration_sec is overwritten below with the probed master length.
+        manifest.bible_duration_sec = bible_duration
+        manifest.render_duration_sec = effective_duration
         manifest.duration_sec = effective_duration
         self.save_shot_manifest(sdir, manifest)
 
@@ -1458,11 +1687,14 @@ class ShotDirector:
                     },
                 )
                 self._bypass_ltx_end_guides(patched)
-                self._bypass_lora_model_node(patched, "301")
-                if "missing_" in lora_rel:
-                    self._bypass_lora_model_node(patched, "3")
-                if not use_fast_distill_lora:
-                    self._bypass_lora_model_node(patched, "2")
+                self._apply_ltx_lora_routing(
+                    patched,
+                    fast_distill=use_fast_distill_lora,
+                    has_ic_lora=False,
+                    has_character_lora=("missing_" not in lora_rel),
+                    stage2_distilled=True,
+                )
+                self._apply_diagnostic_nodes(patched, enabled=False, scratch_tag=scratch_tag)
                 await self.comfy.queue_and_wait(patched)
                 t_remote = ""
                 if hasattr(tunnel, "run_remote"):

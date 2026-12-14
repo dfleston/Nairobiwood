@@ -511,8 +511,12 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         name="approve_and_render_video",
         title="Approve & Render Video",
         description=(
-            "Approve Start/End keyframes and render LTX-2.3 joint AV (25-step hero dev + FLF2V guides by default) "
-            "or Wan 2.2 MoE video."
+            "Approve Start/End keyframes and render LTX-2.3/LTX-2.5 joint AV (25-step hero dev + FLF2V "
+            "guides by default) or Wan 2.2 MoE video. duration_sec is the BIBLE length; the render is "
+            "longer by length_buffer_sec (default +2 s) so the editor trims to the beat — pass 0 for an "
+            "exact-length render. LTX Stage-2 refine: stage2_mode='distilled' "
+            "(default, Stage-2 distilled LoRA) / 'dev_refine' (longer dev refine) / 'baseline'; "
+            "diagnostic_stage1_decode=True also saves <shot>_stage1_preview.mp4."
         ),
         meta=INLINE_META,
     )
@@ -533,6 +537,13 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         ic_lora_name: str | None = None,
         ic_lora_strength: float = 0.85,
         load_character_lora: bool = True,
+        stage2_mode: Literal["distilled", "dev_refine", "baseline"] = "distilled",
+        stage2_steps: int | None = None,
+        stage2_cfg: float | None = None,
+        stage2_sigmas: str | None = None,
+        stage2_strength: float | None = None,
+        diagnostic_stage1_decode: bool = False,
+        length_buffer_sec: float | None = None,
     ) -> CallToolResult:
         res = await svc.approve_and_render_video(
             project_name=project_name,
@@ -551,6 +562,13 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             ic_lora_name=ic_lora_name,
             ic_lora_strength=ic_lora_strength,
             load_character_lora=load_character_lora,
+            stage2_mode=stage2_mode,
+            stage2_steps=stage2_steps,
+            stage2_cfg=stage2_cfg,
+            stage2_sigmas=stage2_sigmas,
+            stage2_strength=stage2_strength,
+            diagnostic_stage1_decode=diagnostic_stage1_decode,
+            length_buffer_sec=length_buffer_sec,
         )
         state = await svc.get_studio_state(project_name=project_name, shot_id=shot_id)
         state["requested_tab"] = "timeline"

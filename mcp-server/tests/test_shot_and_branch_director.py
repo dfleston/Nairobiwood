@@ -15,10 +15,12 @@ from comfy_factory_mcp.lora_trainer import LoRATrainer
 from comfy_factory_mcp.models import CharacterSpec
 from comfy_factory_mcp.qa_metrics import FFMPEG_BIN, probe_media_info
 from comfy_factory_mcp.shot_director import (
+    MAX_SHOT_LENGTH_BUFFER_SEC,
     ShotDirector,
     compute_ltx_shot_frames,
     compute_wan_continuation_frames,
     compute_wan_shot_frames,
+    resolve_render_duration,
 )
 
 
@@ -115,6 +117,30 @@ def test_wan_4k_plus_1_frame_math() -> None:
     assert compute_wan_continuation_frames(37) == (41, 37)
     assert compute_wan_continuation_frames(40) == (41, 40)
     assert (compute_wan_shot_frames(5.0, 24) - 1) % 4 == 0
+
+
+def test_shot_length_buffer_math() -> None:
+    """The +2 s studio buffer: render = bible + buffer, floored by any supplied voice track."""
+    # Buffer disabled reproduces the pre-buffer behaviour exactly (opt-out path).
+    assert resolve_render_duration(3.5, 0.0) == 3.5
+    # The studio default: a 3.5 s beat renders 5.5 s so the editor trims to the beat.
+    assert resolve_render_duration(3.5, 2.0) == 5.5
+    # A voice track longer than the buffered render floors it (the line must fit).
+    assert resolve_render_duration(3.5, 2.0, audio_duration_sec=7.0) == 7.0
+    # A shorter voice track must not shrink the buffered render.
+    assert resolve_render_duration(3.5, 2.0, audio_duration_sec=4.0) == 5.5
+    # Guardrails.
+    with pytest.raises(ValueError):
+        resolve_render_duration(3.5, -1.0)
+    with pytest.raises(ValueError):
+        resolve_render_duration(3.5, MAX_SHOT_LENGTH_BUFFER_SEC + 1)
+
+    # Buffered durations still land on each engine's valid frame grid.
+    ltx_frames = compute_ltx_shot_frames(resolve_render_duration(3.5, 2.0), 24)
+    assert ltx_frames == 137  # 5.5 s @ 24 fps -> 8k+1
+    assert (ltx_frames - 1) % 8 == 0
+    wan_frames = compute_wan_shot_frames(resolve_render_duration(3.5, 2.0), 24)
+    assert (wan_frames - 1) % 4 == 0
 
 
 async def test_keyframe_gate_and_pause_and_pivot_flow(tmp_path: Path) -> None:

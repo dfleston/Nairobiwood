@@ -167,6 +167,29 @@ class ComfyUIClient:
             history = hist_resp.json()
         return history.get(prompt_id, history)
 
+    async def recent_log_text(self, max_entries: int = 500) -> str:
+        """Best-effort read of ComfyUI's server log text (used to catch LoRA-load warnings).
+
+        Returns "" if the endpoint is unavailable (older/!patched builds); callers must
+        treat an empty string as "no evidence", never as "no warnings".
+        """
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(f"{self.base_url}/internal/logs/raw")
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception:  # noqa: BLE001
+            return ""
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return ""
+        lines = [
+            str(e.get("m", ""))
+            for e in entries[-max_entries:]
+            if isinstance(e, dict) and e.get("m")
+        ]
+        return "\n".join(lines)
+
     async def pull_live_workflow(self, output_path: Path) -> Path:
         """Fetch the active/most-recent workflow JSON from ComfyUI queue/history."""
         async with httpx.AsyncClient(timeout=15.0) as client:

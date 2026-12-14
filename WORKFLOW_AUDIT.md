@@ -1,5 +1,39 @@
 # Nairobiwood Workflow Complexity & Friction Audit
 
+### [2026-12-13] - LTX Two-Stage: Stage-2 Under-Convergence + Stage-2 Distributed Refine *(Resolved)*
+- **Context:** The `metro-encounter_LTX25` `s01_sh02` hero render (25-step dev, no character LoRA) came
+  out with "bits trying to land" texture and time-growing mush. The executed graph
+  (`shots/s01_sh02/workflow_executed.json`) showed both guiders on the raw dev UNET
+  (`21.model=[1,0]`, `31.model=[1,0]`) with Stage 2 running a **3-step** `ManualSigmas`
+  (`0.85, 0.7250, 0.4219, 0.0`) at CFG 1.0.
+- **Root cause:** Hero mode bypasses node `2` (the distilled LoRA) so Stage 1 can be a true 25-step dev
+  pass — but node `2` was the *only* distilled source, and it fed a shared chain consumed by **both**
+  guiders. Bypassing it therefore stripped the distilled LoRA from Stage 2 too, leaving a 3-step
+  schedule that only exists to be valid *with* distilled. The full dev model cannot resolve a latent
+  re-noised to 0.85 in 3 unguided Euler steps. **Identical bug in the LTX-2.3 pipeline.**
+- **Resolved (workflow-level, both engines):** Added node `42` (`LoraLoaderModelOnly`, distilled LoRA
+  0.6) on top of the character/IC chain, wired **only** into the Stage-2 guider (`31.model -> ["42",0]`).
+  New `ShotDirector._apply_ltx_lora_routing` is the single source of truth for the LoRA bypasses and
+  avoids double-applying distilled in fast mode. Stage 2 is now selectable at runtime via
+  `stage2_mode`: `distilled` (3-step + node 42), `dev_refine` (node 42 bypassed; ~10 steps from 0.85 at
+  CFG 2 via `compute_stage2_sigmas`), or `baseline` (pre-fix, for A/B). Nodes `30`/`31` are now
+  parameterised (`sigmas_stage2`, `cfg_stage2`), and `distilled_stage2_strength` (node 42) is a knob.
+- **Diagnostic:** Added a default-off Stage-1 decode branch (`50/51/52`, list `[24,2]` + `[23,1]`) behind
+  `diagnostic_stage1_decode`; when off, node `52` (an *output* node) is removed along with 50/51 so the
+  branch never executes. When on, it downloads `<shot>_stage1_preview.mp4` beside the final.
+- **Prompt/negative (data):** `s01_sh02`'s prompt told the model the man "rides the same car" against a
+  start frame that already seats him in a sedan; rewritten to describe only what frame 0 shows, with a
+  car-correct audio cue. The negative dropped `static` and gained `motion blur, smeared, ghosting,
+  warped`; `ShotManifest.negative_prompt`'s code default was updated to match (it seeded every shot).
+- **Tests:** `tests/test_ltx25_workflow.py` (loaders, VRAM unload/ordering, float32 tiled decode by node
+  id, Stage-2 distilled wiring, hero/fast/dev-refine routing traces via the real helpers, diagnostic
+  toggle, schedule modes). Full suite 88 passed. Offline traces: Hero S1 `301->3->1`, S2 `42->301->3->1`;
+  Fast both `2->1`.
+- **Suggested Simplification:** Keep the two-stage LoRA routing in `_apply_ltx_lora_routing` (never
+  inline bypass chains again); keep a Stage-1 diagnostic render available so a Stage-2 A/B is never run
+  against an already-incoherent base. If Stage 1 is incoherent, raise Stage-1 to 768x448 and calm the
+  camera motion before touching Stage 2.
+
 ### [2026-12-13] - LTX-2.3 45 GiB L40S OOM: Workflow-Level Gemma-3 Unload (Lever 1b) *(Resolved)*
 - **Context:** Re-running the metro-encounter `s01_sh01` LTX-2.3 joint-AV render on a RunPod `L40S`
   (`46068 MiB` = 45.0 GiB ECC) OOM'd inside `SamplerCustomAdvanced`:

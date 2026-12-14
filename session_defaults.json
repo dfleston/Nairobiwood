@@ -194,6 +194,7 @@
     "fill_repair_lora_max_cap": 0.45,
     "ltx_vae_decode_dtype": "float32",
     "auto_free_vram_between_stages": true,
+    "shot_length_buffer_sec": 2.0,
     "idle_shutdown_minutes": 30,
     "dataset_min_samples": 15,
     "dataset_max_samples": 30

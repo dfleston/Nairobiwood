@@ -65,7 +65,12 @@ def test_wizard_needs_input_and_quantization_snap(tmp_path: Path) -> None:
     assert res["status"] == "needs_input"
     assert set(res["missing_fields"]) == {"project_name", "character_id"}
     assert "Nairobiwood Studio Boot" in res["wizard_prompt_markdown"]
-    assert res["resolved_config"]["stage2_video_engine"]["quantized_frames"] == 121
+    stage2 = res["resolved_config"]["stage2_video_engine"]
+    # 5.0 s bible + the +2 s studio buffer = 7.0 s -> 8k+1 = 169 frames.
+    assert stage2["target_duration_sec"] == 5.0
+    assert stage2["shot_length_buffer_sec"] == 2.0
+    assert stage2["render_duration_sec"] == 7.0
+    assert stage2["quantized_frames"] == 169
     assert res["resolved_config"]["stage2_video_engine"]["vae_decode_dtype"] == "float32"
     assert res["resolved_config"]["stage1_flux_keyframes"]["fill_repair_lora_cap"] == 0.45
 

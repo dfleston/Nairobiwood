@@ -128,8 +128,15 @@ class ShotManifest(BaseModel):
     audio_cue: str = ""
     inherited_wardrobe: str = ""
     inherited_props: list[str] = Field(default_factory=list)
-    negative_prompt: str = "static, morphing face, extra limbs, jitter, flicker, low quality"
+    negative_prompt: str = (
+        "morphing face, extra limbs, jitter, flicker, low quality, motion blur, smeared, ghosting, warped"
+    )
     duration_sec: float = 5.0
+    # Bible intent vs render: ``bible_duration_sec`` is the length the shot is *cut* to; the render
+    # is deliberately longer by the studio buffer so the editor can trim. ``render_duration_sec`` is
+    # that buffered target. ``duration_sec`` ends up as the probed length of the rendered master.
+    bible_duration_sec: float | None = None
+    render_duration_sec: float | None = None
     fps: float = 24.0
     total_frames: int = 0
     engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23"

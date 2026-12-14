@@ -54,6 +54,9 @@ class FactorySettings(BaseSettings):
     keyframes_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-keyframes:latest")
     comfy_local_port: int = Field(default=8188)
     studio_http_port: int = Field(default=8190)
+    # Render each shot this much longer than the duration the bible specifies, so the editor trims
+    # down to the exact beat instead of re-rendering. Applied to the video render step only.
+    shot_length_buffer_sec: float = Field(default=2.0)
     director_app_html: Path | None = Field(default=None)
 
     def resolved_data_dir(self) -> Path:

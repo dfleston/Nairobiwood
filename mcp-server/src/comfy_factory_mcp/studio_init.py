@@ -735,10 +735,14 @@ class SessionWizard:
         )
 
         video_engine = str(ov.get("engine") or obj_spec.get("video_engine") or "ltx23")
+        # The render is buffered (+2 s by default) so the editor trims to the beat; report the frame
+        # count that will actually render, not the bible's raw duration.
+        shot_buffer_sec = max(0.0, float(guardrails.get("shot_length_buffer_sec", 0.0)))
+        render_duration = resolved_duration + shot_buffer_sec
         quantized_frames = (
-            compute_wan_shot_frames(resolved_duration, fps=resolved_fps)
+            compute_wan_shot_frames(render_duration, fps=resolved_fps)
             if video_engine == "wan22"
-            else snap_ltx_frames(resolved_duration, fps=resolved_fps)
+            else snap_ltx_frames(render_duration, fps=resolved_fps)
         )
 
         # Enforce locked studio guardrails
@@ -779,6 +783,10 @@ class SessionWizard:
             "stage2_video_engine": {
                 "engine": video_engine,
                 "target_duration_sec": resolved_duration,
+                # The render is buffered so the editor trims to the beat: quantized_frames reflects
+                # render_duration_sec, not the bible's target_duration_sec.
+                "shot_length_buffer_sec": shot_buffer_sec,
+                "render_duration_sec": render_duration,
                 "quantized_frames": quantized_frames,
                 "use_fast_distill_lora": bool(obj_spec.get("use_fast_distill_lora", False)),
                 "quality_tier": "fast_block" if obj_spec.get("use_fast_distill_lora") else "hero_dev",

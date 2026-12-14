@@ -38,9 +38,23 @@ from comfy_factory_mcp.qa_metrics import FFPROBE_BIN, probe_media_info  # noqa: 
 from comfy_factory_mcp.service import FactoryService  # noqa: E402
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager  # noqa: E402
 
-PROJECT_NAME = os.environ.get("PROJECT_NAME", "metro-encounter")  # e.g. metro-encounter-ltx25
-SHOT_ID = os.environ.get("SHOT_ID", "s01_sh01")  # e.g. SHOT_ID=s02_sh01
+PROJECT_NAME = os.environ.get("PROJECT_NAME", "metro-encounter_LTX25")
+SHOT_ID = os.environ.get("SHOT_ID", "s01_sh02")
 ENGINE = "ltx25"
+
+# Stage-2 A/B knobs (the fix under test). Run order: `baseline` -> `dev_refine` -> `distilled`
+# (0.6) -> then 0.4 / 0.8 only if 0.6 is ambiguous. Always fix the prompt/negative FIRST so
+# prompt changes are not compared against stage-2 changes.
+STAGE2_MODE = os.environ.get("STAGE2_MODE", "distilled")  # distilled | dev_refine | baseline
+STAGE2_STRENGTH = float(os.environ["STAGE2_STRENGTH"]) if os.environ.get("STAGE2_STRENGTH") else None
+STAGE2_STEPS = int(os.environ["STAGE2_STEPS"]) if os.environ.get("STAGE2_STEPS") else None
+STAGE2_CFG = float(os.environ["STAGE2_CFG"]) if os.environ.get("STAGE2_CFG") else None
+DIAGNOSTIC_STAGE1 = os.environ.get("DIAG", "0") not in ("", "0", "false", "False")
+LTX_FRAMES = int(os.environ.get("LTX_FRAMES", "49"))  # 49 = ~2.04s probe; 121 = full 5.04s shot
+# The director buffers shot length by settings.shot_length_buffer_sec (+2 s) by default so the
+# editor can trim to the beat. This harness pins the EXACT frame count instead, so it opts out of
+# the buffer unless the caller asks for it explicitly.
+LENGTH_BUFFER_SEC = float(os.environ.get("SHOT_LENGTH_BUFFER_SEC", "0"))
 
 
 async def ensure_ltx25_factory(svc: FactoryService) -> dict:
@@ -110,10 +124,11 @@ async def main() -> None:
         raise FileNotFoundError(f"Missing metro-encounter start frame: {start_frame}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    duration_sec = float(manifest.get("duration_sec") or 5.0)
+    duration_sec = LTX_FRAMES / 24.0
     print(
-        f"[ltx25] Target {PROJECT_NAME}/{SHOT_ID} | engine={ENGINE} | duration={duration_sec:.2f}s | "
-        f"character={manifest.get('character_name')} | LoRA=DISABLED",
+        f"[ltx25] Target {PROJECT_NAME}/{SHOT_ID} | engine={ENGINE} | frames={LTX_FRAMES} "
+        f"({duration_sec:.2f}s) | buffer={LENGTH_BUFFER_SEC}s | stage2={STAGE2_MODE}@str{STAGE2_STRENGTH} "
+        f"| diag={DIAGNOSTIC_STAGE1} | LoRA=DISABLED",
         flush=True,
     )
 
@@ -128,16 +143,40 @@ async def main() -> None:
         project_name=PROJECT_NAME,
         shot_id=SHOT_ID,
         engine=ENGINE,
-        duration_sec=duration_sec,   # match the bible's shot duration (frame count = 8k+1)
+        duration_sec=duration_sec,   # LTX_FRAMES / 24 -> 8k+1 (49 -> 49)
+        length_buffer_sec=LENGTH_BUFFER_SEC,
         use_fast_distill_lora=False,
         load_character_lora=False,   # <-- no LoRA for this test
         unload_models=True,
+        stage2_mode=STAGE2_MODE,
+        stage2_steps=STAGE2_STEPS,
+        stage2_cfg=STAGE2_CFG,
+        stage2_strength=STAGE2_STRENGTH,
+        diagnostic_stage1_decode=DIAGNOSTIC_STAGE1,
     )
     rendered = res["manifest"]
     preview = Path(rendered["preview_video_path"])
     master = Path(rendered["master_video_path"])
     print(f"[ltx25] preview -> {preview}", flush=True)
     print(f"[ltx25] master  -> {master}", flush=True)
+
+    # Interpretability: what stage 2 actually ran, and the prompt/negative actually sent.
+    rp = rendered.get("render_params") or {}
+    print(
+        f"[ltx25] stage2_mode={rp.get('stage2_mode')} sigmas={rp.get('stage2_sigmas')} "
+        f"cfg={rp.get('stage2_cfg')} distilled_stage2_str={rp.get('distilled_stage2_strength')} "
+        f"stage2_distilled={rp.get('stage2_distilled')} frames={rp.get('ltx_frames')} "
+        f"diag={rp.get('diagnostic_stage1_decode')}",
+        flush=True,
+    )
+    print(f"[ltx25] positive: {rp.get('prompt')}", flush=True)
+    print(f"[ltx25] negative: {rp.get('negative_prompt')}", flush=True)
+    stage1 = preview.parent / f"{SHOT_ID}_stage1_preview.mp4"
+    print(f"[ltx25] stage-1 diag preview: {stage1 if stage1.exists() else 'not produced (DIAG=0)'}", flush=True)
+    log_path = preview.parent / "render_log.jsonl"
+    if log_path.exists():
+        last = log_path.read_text(encoding="utf-8").strip().splitlines()[-1]
+        print(f"[ltx25] render_log tail: {last[:400]}", flush=True)
 
     for vid in (preview, master):
         info = probe_media_info(vid)

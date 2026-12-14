@@ -53,6 +53,30 @@
     "type": "float",
     "description": "Distilled 1.1 LoRA strength (0.6 for 8-step fast, 0.0 / bypassed for 25-step dev)"
   },
+  "distilled_stage2_strength": {
+    "node_id": "42",
+    "input_key": "strength_model",
+    "type": "float",
+    "description": "Stage-2 refine distilled LoRA strength (default 0.6; sweep 0.4 / 0.8 without editing the template). Used only in `stage2_mode='distilled'`."
+  },
+  "sigmas_stage2": {
+    "node_id": "30",
+    "input_key": "sigmas",
+    "type": "string",
+    "description": "Stage-2 refine noise schedule. Distilled-mode default '0.85, 0.7250, 0.4219, 0.0' (3 steps); dev-refine mode supplies ~8-10 steps from 0.85 (compute_stage2_sigmas)."
+  },
+  "cfg_stage2": {
+    "node_id": "31",
+    "input_key": "cfg",
+    "type": "float",
+    "description": "Stage-2 CFG (distilled mode ~1.0; dev-refine mode ~2.0)"
+  },
+  "diag_stage1_preview_prefix": {
+    "node_id": "52",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Filename prefix for the default-off Stage-1 diagnostic preview (nodes 50/51/52 are removed unless diagnostic_stage1_decode=True)"
+  },
   "start_guide_strength_s1": {
     "node_id": "17",
     "input_key": "strength",

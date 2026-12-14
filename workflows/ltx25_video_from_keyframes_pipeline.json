@@ -2,7 +2,7 @@
   "900": {
     "class_type": "MarkdownNote",
     "inputs": {
-      "text": "### LTX-2.5 Video From Approved Keyframes (Joint Audio-Video FLF2V Two-Stage)\n**Purpose:** Animates an approved FLUX Start Keyframe (and optional Kontext End Keyframe) via dual `LTXVAddGuide` (`frame_idx=0` @ `1.0` + `frame_idx=-1` @ `0.80`) + `LTXVCropGuides` + synchronized 48 kHz stereo audio.\n\n- **Node `2` (Distilled LoRA) vs. Node `20` (`LTXVScheduler`):** Default Hero mode bypasses Node `2` (`use_fast_distill_lora=False`) and runs `steps=25`, `cfg=3.0` on full `dev`. Fast blocking uses Distilled LoRA `0.6`, `steps=8`, `cfg=1.0`.\n- **Node `3` (Character LoRA) & Node `301` (Optional IC-LoRA):** Applies Character LoRA + optional Pose/Union `IC-LoRA` cleanly without `Best_FaceID_CharacterSheet` collision. Include `<trigger>` in Node `11`!\n- **Nodes `24` & `34` (`LTXVCropGuides`) + Node `35` (`LTXVTiledVAEDecode`):** Strips guide latents before 2x upscale and before `float32` 2×2 tiled decode so 48 GB GPUs never OOM and 16-bit FFV1 output never overflows.\n\n- **Runtime overrides (orchestrator):** for I2V / 25-step dev / no-LoRA runs, `ShotDirector` bypasses node `2` (distilled), nodes `9`/`40`/`41` (end-frame guide, when the shot has no End Frame), node `301` (IC-LoRA, unless supplied) and node `3` (character LoRA, when none is loaded); it sets nodes `14`/`15` length from the shot duration (8k+1) and writes the executed graph + parameters to `<shot>/workflow_executed.json` and `<shot>/render_log.jsonl`. The template's own defaults are placeholders."
+      "text": "### LTX-2.5 Video From Approved Keyframes (Joint Audio-Video FLF2V Two-Stage)\n**Purpose:** Animates an approved FLUX Start Keyframe (and optional Kontext End Keyframe) via dual `LTXVAddGuide` (`frame_idx=0` @ `1.0` + `frame_idx=-1` @ `0.80`) + `LTXVCropGuides` + synchronized 48 kHz stereo audio.\n\n- **Node `2` (Distilled LoRA) vs. Node `20` (`LTXVScheduler`):** Default Hero mode bypasses Node `2` (`use_fast_distill_lora=False`) and runs `steps=25`, `cfg=3.0` on full `dev`. Fast blocking uses Distilled LoRA `0.6`, `steps=8`, `cfg=1.0`.\n- **Node `3` (Character LoRA) & Node `301` (Optional IC-LoRA):** Applies Character LoRA + optional Pose/Union `IC-LoRA` cleanly without `Best_FaceID_CharacterSheet` collision. Include `<trigger>` in Node `11`!\n- **Nodes `24` & `34` (`LTXVCropGuides`) + Node `35` (`LTXVTiledVAEDecode`):** Strips guide latents before 2x upscale and before `float32` 2×2 tiled decode so 48 GB GPUs never OOM and 16-bit FFV1 output never overflows.\n\n- **Runtime overrides (orchestrator):** for I2V / 25-step dev / no-LoRA runs, `ShotDirector` bypasses node `2` (fast distilled; the Stage-2 refine distilled is node `42`, wired only into the Stage-2 guider), nodes `9`/`40`/`41` (end-frame guide, when the shot has no End Frame), node `301` (IC-LoRA, unless supplied) and node `3` (character LoRA, when none is loaded); it sets nodes `14`/`15` length from the shot duration (8k+1) and writes the executed graph + parameters to `<shot>/workflow_executed.json` and `<shot>/render_log.jsonl`. The template's own defaults are placeholders."
     },
     "_meta": {
       "title": "📖 READ FIRST — LTX-2.5 Keyframe-to-AV FLF2V Pipeline",
@@ -63,6 +63,21 @@
     "_meta": {
       "title": "[301] Optional IC-LoRA (bypassed unless the orchestrator supplies one)",
       "description": "Placeholder slot for an optional IC-LoRA (e.g. union/pose control). ShotDirector bypasses this node entirely unless an ic_lora_name is provided — do not wire a spatial-upscaler IC-LoRA here."
+    }
+  },
+  "42": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "301",
+        0
+      ],
+      "lora_name": "ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
+      "strength_model": 0.6
+    },
+    "_meta": {
+      "title": "[42] Stage-2 Refine Distilled LoRA (0.6 — wired ONLY into node 31)",
+      "description": "Applied on top of the character/IC chain and consumed only by the Stage-2 guider (node 31), so the short Stage-2 refine schedule is valid in Hero (25-step dev) mode. In Fast mode node 2 already supplies distilled in the shared chain, so the orchestrator bypasses this node to avoid double-applying. Strength is a node-map parameter (distilled_stage2_strength)."
     }
   },
   "4": {
@@ -546,15 +561,15 @@
       "sigmas": "0.85, 0.7250, 0.4219, 0.0"
     },
     "_meta": {
-      "title": "[30] Stage-2 Refine Schedule (3 Steps)",
-      "description": "Short high-res refinement noise schedule after 2x latent upscaling."
+      "title": "[30] Stage-2 Refine Sigma Schedule (parameterised)",
+      "description": "Stage-2 noise schedule. Orchestrator-supplied via node-map `sigmas_stage2`: distilled mode keeps the 3-step '0.85, 0.7250, 0.4219, 0.0'; dev-refine mode supplies ~8-10 steps from 0.85 (compute_stage2_sigmas)."
     }
   },
   "31": {
     "class_type": "CFGGuider",
     "inputs": {
       "model": [
-        "301",
+        "42",
         0
       ],
       "positive": [
@@ -568,8 +583,8 @@
       "cfg": 1.0
     },
     "_meta": {
-      "title": "[31] Stage-2 Guider (Includes Character LoRA)",
-      "description": "Applies Character LoRA at high resolution so fine facial details lock cleanly."
+      "title": "[31] Stage-2 Guider (model = node 42, distilled)",
+      "description": "Stage-2 model consumes node 42 (distilled LoRA over the character/IC chain). cfg is orchestrator-supplied via node-map `cfg_stage2` (distilled ~1.0; dev-refine ~2.0)."
     }
   },
   "32": {
@@ -740,6 +755,73 @@
     "_meta": {
       "title": "[39] Save Lossless Archival Master (FFV1 .mkv + Audio)",
       "description": "Lossless master with muxed audio for Pause-and-Pivot splicing and final export."
+    }
+  },
+  "50": {
+    "class_type": "LTXVTiledVAEDecode",
+    "inputs": {
+      "vae": [
+        "5",
+        0
+      ],
+      "latents": [
+        "24",
+        2
+      ],
+      "horizontal_tiles": 2,
+      "vertical_tiles": 2,
+      "overlap": 1,
+      "last_frame_fix": false,
+      "working_device": "auto",
+      "working_dtype": "float32"
+    },
+    "_meta": {
+      "title": "[50] DIAGNOSTIC — Decode Stage-1 Video Latent (pre-upscale)",
+      "description": "Taps node 24's cropped Stage-1 latent (640x352, before the 2x upscale). Default-off: the orchestrator removes nodes 50/51/52 unless diagnostic_stage1_decode=True, so this branch never executes on normal runs."
+    }
+  },
+  "51": {
+    "class_type": "LTXVAudioVAEDecode",
+    "inputs": {
+      "samples": [
+        "23",
+        1
+      ],
+      "audio_vae": [
+        "6",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "[51] DIAGNOSTIC — Decode Stage-1 Audio Latent",
+      "description": "Taps node 23's Stage-1 audio latent so the diagnostic preview is auditionable. Removed with 50/52 unless the orchestrator requests the diagnostic."
+    }
+  },
+  "52": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": [
+        "50",
+        0
+      ],
+      "audio": [
+        "51",
+        0
+      ],
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "scratch/stage1_preview",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": false,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "[52] DIAGNOSTIC — Save Stage-1 Preview (.mp4 + Audio)",
+      "description": "Output node, so it MUST be removed (not just 50/51) when the diagnostic flag is off, or ComfyUI still executes the branch. Orchestrator sets its prefix to scratch/<run-tag>/stage1_preview and downloads <shot>_stage1_preview.mp4."
     }
   }
 }
