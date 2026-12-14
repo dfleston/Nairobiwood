@@ -52,6 +52,10 @@ class FactorySettings(BaseSettings):
     ltx23_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-ltx23:latest")
     ltx25_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-ltx25:latest")
     keyframes_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-keyframes:latest")
+    # The model-agnostic finishing role (RIFE + MMAudio). Without this field the role's
+    # container_image_env lookup falls through to the engine fallback, which would provision a
+    # video image for the post pod.
+    post_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-post:latest")
     comfy_local_port: int = Field(default=8188)
     studio_http_port: int = Field(default=8190)
     # Render each shot this much longer than the duration the bible specifies, so the editor trims

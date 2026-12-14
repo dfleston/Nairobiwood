@@ -46,10 +46,25 @@ This roadmap captures two tightly linked tracks: (1) locking **LTX-2.3** (and la
 - Maintain a **strictly version-isolated LTX-2.5 manifest** (`Gemma 4 12B`, `INT8 ConvRot` low-VRAM stack, new Diffusion Video Decoder) per LTX compatibility rules.
 - Unlock **Native Multishot** multi-cut scene synthesis from `StudioMode` scene scripts, **4K `LTXVTiledFusionSampler`** + `Refine-Details` enhancement, **Layout-to-Render** playblast finishing, **Alpha Gen** mattes, and **ACEScct EXR / BT.2020 HLG** grading exports (`LTXVLoadEXRSequence`, `LTXVHDRDecodePostprocess`, `LTXVSaveHLG`).
 
-### Phase 4 — Multi-Pod Fleet, FLUX.3 Image Klein & Prompt Enhancement *(Active)*
+### Phase 4 — Multi-Pod Fleet, FLUX.3 Image Klein & Prompt Enhancement *(fleet landed; FLUX.3 next)*
 - **Prompt enhancement (built, OFF by default):** `prompt_expander.py` + `prompt_templates.json` (FLUX.3 Klein `t2i`/`t2i_bbox`/`i2i`/`i2i_bbox`; LTX-2.5 `t2v`/`i2v`), wired into **both** stages (keyframes + video). Backends: `openrouter` (control plane; multimodal for the image-aware modes) or `pod` (the role's own upsampler workflow). Enabled per `factory_up(prompt_enhance=True, prompt_enhance_backend=...)`; every failure degrades to the bible prompt with the reason recorded in `prompt_expansion`. A comparative run (off vs on, same seed) is the next validation.
-- **Multi-pod fleet:** one role per model family (`keyframes`=flux3, `keyframe_legacy`=flux **frozen**, `video-ltx25`, `video-ltx23`, `video-wan22`), `ActiveFleet` state, per-role tunnels/clients, one **shared read-only model volume** + local NVMe staging. **Artifacts stay control-plane-mediated** (rule #3) — confirmed this phase; a shared *artifact* volume is explicitly not used.
-- **FLUX.3 Image Klein migration:** infer = int8 diffusion + Qwen3-VL-4B fp8 encoder + int8/nvfp4 VAE (~11 GB); train = Klein **Base** + ai-toolkit, selected by a role capability variant. Both local prompt upsamplers omitted (~28 GB saved).
+- **Multi-pod fleet — DONE.** One role per model family, and the stage registry is the routing table:
+
+  | Role | Family | Stages | Engines | Image env |
+  |---|---|---|---|---|
+  | `keyframes` | flux / flux3 | keyframes, repair | — | `KEYFRAMES_CONTAINER_IMAGE` |
+  | `video-ltx25` | ltx25 | video | ltx25 | `LTX25_CONTAINER_IMAGE` |
+  | `video-ltx23` | ltx23 | video | ltx23 | `LTX23_CONTAINER_IMAGE` |
+  | `video-wan22` | wan22 | video, continue | wan22 | `CONTAINER_IMAGE` |
+  | `post` | aux | post | — | `POST_CONTAINER_IMAGE` |
+
+  - `workflows/_stages.json` joins each pipeline to its owning role; `resolve_stage(stage, engine)` resolves it and `ShotDirector` routes each stage's pod-bound calls to that role's pod (`comfy_for`/`tunnel_for`), including uploading a character LoRA to the pod that *consumes* it.
+  - `ActiveFleet` state (`.active_fleet.json`, 0600) with legacy single-pod migration, per-role tunnels/clients and port allocation; `factory_up`/`down`/`pause`/`resume`/`attach` are role-aware.
+  - `fleet_status` + the Director Studio **Fleet & Stage Routing** strip show what renders where and which role still needs a `factory_up`.
+  - Verified by `test_workflow_dependencies.py` (per stage), `test_capability_matrix.py` (per architecture chain) and the opt-in `test_live_e2e.py` (one live render per architecture).
+  - **Artifacts stay control-plane-mediated** (rule #3): the shared volume holds *models only*; a shared artifact volume is explicitly not used.
+- **FLUX.3 Image Klein migration (remaining):** infer = int8 diffusion + Qwen3-VL-4B fp8 encoder + int8/nvfp4 VAE (~11 GB); train = Klein **Base** + ai-toolkit, selected by a role capability variant. Both local prompt upsamplers omitted (~28 GB saved). The keyframes role becomes `flux3_keyframes`/`flux3_frame_repair` while the FLUX.1 set stays as the frozen legacy implementation.
+- **IC-LoRA union control (loadable, opt-in):** the LTX-2.3 union-control IC-LoRA is a staged `optional: true` weight and `resolve_ic_lora(engine)` applies it when the session configures it. **Still to author:** the control *preprocessor* (depth/canny/pose fed as an IC-LoRA guide) — without it the LoRA applies a bias, not real structural control, which `render_log.jsonl` now records explicitly.
 - **Character-consistency note:** the LTX-2.5 caption discipline (fixed character anchor block + motion-only clauses, never contradict frame 0) is enforced by the enhancer templates — the same conclusion an independent architecture review reached.
 
 ### Phase 5 — Deferred / A-B candidates *(from the character-consistency review)*

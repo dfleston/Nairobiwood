@@ -136,3 +136,51 @@ async def test_factory_up_uses_the_roles_image_and_min_vram(
     finally:
         await svc.factory_down(confirm=True)
 
+
+async def test_factory_up_resolves_the_post_roles_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The post role must resolve POST_CONTAINER_IMAGE, not fall through to a video engine image.
+
+    The role's image is looked up as ``settings.<container_image_env.lower()>``; before
+    ``post_container_image`` existed that lookup returned None and the pod silently got an engine
+    fallback image (e.g. LTX-2.5) that does not carry the RIFE/MMAudio node packs.
+    """
+    from comfy_factory_mcp.cloud_providers import load_active_fleet
+
+    ssh_priv = tmp_path / "id_ed25519_factory"
+    ssh_priv.write_text("PRIVATE", encoding="utf-8")
+    (tmp_path / "id_ed25519_factory.pub").write_text("ssh-ed25519 AAAA test\n", encoding="utf-8")
+
+    settings = FactorySettings(
+        _env_file=None,
+        factory_data_dir=tmp_path / "data",
+        cloud_provider="vastai",
+        vast_api_key="vast_key_123",
+        ghcr_token="ghp_token",
+        ssh_key_path=ssh_priv,
+        post_container_image="ghcr.io/dfleston/nairobiwood-post:test",
+    )
+    seen_min_vram: list[int] = []
+
+    class _Provider(_FakeVastProvider):
+        async def find_best_gpu(
+            self, gpu_filter: str, max_price_hr: float, min_vram_gb: int = 48
+        ) -> dict:
+            seen_min_vram.append(min_vram_gb)
+            return await super().find_best_gpu(gpu_filter, max_price_hr, min_vram_gb)
+
+    monkeypatch.setattr("comfy_factory_mcp.service.VastAIProvider", _Provider)
+    monkeypatch.setattr("comfy_factory_mcp.service.SSHTunnelManager", _FakeTunnel)
+
+    svc = FactoryService(settings=settings)
+    _provisioned.clear()
+    try:
+        await svc.factory_up(role="post")
+        assert _provisioned == ["ghcr.io/dfleston/nairobiwood-post:test"]
+        assert seen_min_vram == [16]  # the post role is deliberately cheap
+        fleet = load_active_fleet(settings)
+        assert fleet is not None and fleet.roles() == ["post"]
+    finally:
+        await svc.factory_down(confirm=True)
+
