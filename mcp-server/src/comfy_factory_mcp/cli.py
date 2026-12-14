@@ -22,6 +22,7 @@ async def _cmd_up(args: argparse.Namespace) -> None:
         bootstrap_models=not args.no_bootstrap_models,
         provider=args.provider,
         engine=args.engine,
+        role=args.role,
     )
     print(json.dumps(result, indent=2))
 
@@ -101,13 +102,25 @@ def _cmd_status() -> None:
         print(state.model_dump_json(indent=2))
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    """Build the operator CLI parser.
+
+    Kept separate from main() so tests can assert the surface - notably which roles and engines
+    `up` accepts - without provisioning anything.
+    """
     parser = argparse.ArgumentParser(prog="nairobiwood-cli")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_up = sub.add_parser("up", help="Provision RunPod or Vast.ai GPU instance, bootstrap over SSH, and open tunnel")
     p_up.add_argument("--provider", choices=["runpod", "vastai"], default=None)
-    p_up.add_argument("--engine", choices=["ltx23", "wan22"], default="ltx23", help="Video engine container to boot (default: ltx23)")
+    p_up.add_argument("--engine", choices=["ltx23", "ltx25", "wan22"], default="ltx23", help="Video engine container to boot (default: ltx23)")
+    p_up.add_argument(
+        "--role",
+        default=None,
+        help="Provision this worker role by name (flux3, keyframes, post, video-ltx23, "
+        "video-ltx25, video-wan22); overrides --engine. Without it the role is derived "
+        "from --engine, which only covers the video roles.",
+    )
     p_up.add_argument("--gpu-filter", default="L40S|RTX 6000Ada|RTX 6000 Ada|L40|A100")
     p_up.add_argument("--max-price-hr", type=float, default=1.69)
     p_up.add_argument(
@@ -164,6 +177,11 @@ def main() -> None:
         help="Compile the prompt and plan and print it, without touching a pod",
     )
 
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
     if args.command == "up":
         asyncio.run(_cmd_up(args))
