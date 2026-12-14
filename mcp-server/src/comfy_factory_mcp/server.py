@@ -192,6 +192,7 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         bootstrap_models: bool = True,
         provider: Literal["runpod", "vastai"] | None = None,
         engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23",
+        role: str | None = None,
         prompt_enhance: bool = False,
         prompt_enhance_backend: Literal["openrouter", "pod"] = "openrouter",
     ) -> str:
@@ -203,6 +204,7 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
                 bootstrap_models=bootstrap_models,
                 provider=provider,
                 engine=engine,
+                role=role,
                 prompt_enhance=prompt_enhance,
                 prompt_enhance_backend=prompt_enhance_backend,
             ),
@@ -217,8 +219,8 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             "explicit user approval — use factory_pause to stop billing while keeping the pod."
         ),
     )
-    async def factory_down(confirm: bool = False) -> str:
-        return json.dumps(await svc.factory_down(confirm=confirm), indent=2)
+    async def factory_down(confirm: bool = False, role: str | None = None) -> str:
+        return json.dumps(await svc.factory_down(confirm=confirm, role=role), indent=2)
 
     @mcp.tool(
         name="factory_pause",
@@ -227,15 +229,15 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             "volume are kept. Resume with factory_resume. Preferred over factory_down."
         ),
     )
-    async def factory_pause() -> str:
-        return json.dumps(await svc.factory_pause(), indent=2)
+    async def factory_pause(role: str | None = None) -> str:
+        return json.dumps(await svc.factory_pause(role=role), indent=2)
 
     @mcp.tool(
         name="factory_resume",
         description="Resume a paused pod and reopen its SSH tunnel (ports may change on resume).",
     )
-    async def factory_resume() -> str:
-        return json.dumps(await svc.factory_resume(), indent=2)
+    async def factory_resume(role: str | None = None) -> str:
+        return json.dumps(await svc.factory_resume(role=role), indent=2)
 
     @mcp.tool(
         name="factory_attach",
@@ -244,8 +246,8 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
             "report ComfyUI reachability. Recovery path after an interrupted or timed-out factory_up."
         ),
     )
-    async def factory_attach() -> str:
-        return json.dumps(await svc.factory_attach(), indent=2)
+    async def factory_attach(role: str | None = None) -> str:
+        return json.dumps(await svc.factory_attach(role=role), indent=2)
 
     @mcp.tool(
         name="list_local_assets",

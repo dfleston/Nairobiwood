@@ -219,7 +219,7 @@ async def test_factory_up_and_down_with_vastai_provider(
             events.append("list_instances")
             return []
 
-        async def find_best_gpu(self, gpu_filter: str, max_price_hr: float) -> dict:
+        async def find_best_gpu(self, gpu_filter: str, max_price_hr: float, min_vram_gb: int = 48) -> dict:
             events.append("find_best_gpu")
             return {
                 "id": "offer_1",
@@ -320,7 +320,7 @@ async def test_factory_up_terminates_last_candidate_and_bootstrap_failures(
         async def list_instances(self) -> list[dict]:
             return []
 
-        async def find_best_gpu(self, gpu_filter: str, max_price_hr: float) -> dict:
+        async def find_best_gpu(self, gpu_filter: str, max_price_hr: float, min_vram_gb: int = 48) -> dict:
             return {
                 "id": "offer_a",
                 "displayName": "L40S",

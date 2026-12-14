@@ -33,6 +33,7 @@ from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet, ShotManife
 from comfy_factory_mcp.qa_metrics import extract_single_frame, probe_media_info
 from comfy_factory_mcp.shot_director import ShotDirector
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
+from comfy_factory_mcp.worker_roles import WorkerRole, load_all_roles, role_for_engine
 from comfy_factory_mcp.studio_bible import (
     parse_raw_story_into_bible,
     resolve_scene_continuity,
@@ -117,6 +118,42 @@ class FactoryService:
 
     def _director(self) -> ShotDirector:
         return ShotDirector(self.settings, self.comfy, tunnel=self._active_tunnel())
+
+    def _resolve_role(self, role: str | None, engine: str) -> WorkerRole:
+        """Resolve a worker role from an explicit role, else from the requested video engine.
+
+        The engine fallback keeps engine-based callers working unchanged.
+        """
+        roles = load_all_roles()
+        if role:
+            if role not in roles:
+                raise ValueError(f"Unknown worker role '{role}'. Available: {sorted(roles)}.")
+            return roles[role]
+        return roles[role_for_engine(engine)]
+
+    def _fleet_targets(self, role: str | None) -> dict[str, ActiveFactoryState]:
+        """Pods a lifecycle call applies to: every tracked role, or just ``role``."""
+        fleet = self._fleet()
+        if fleet is None or not fleet.pods:
+            return {}
+        if role is None:
+            return dict(fleet.pods)
+        return {role: fleet.pods[role]} if role in fleet.pods else {}
+
+    async def _terminate_pod(self, state: ActiveFactoryState) -> None:
+        """Terminate one pod through its provider (the caller owns the confirmation rule)."""
+        if state.provider == "vastai":
+            vast_key = self.settings.resolved_vast_api_key()
+            if vast_key:
+                provider = VastAIProvider(
+                    vast_key,
+                    ghcr_username=self.settings.ghcr_username,
+                    ghcr_token=self.settings.ghcr_token,
+                )
+                await provider.terminate_pod(state.pod_id)
+        elif self.settings.runpod_api_key:
+            provider = RunPodProvider(self.settings.runpod_api_key)
+            await provider.terminate_pod(state.pod_id)
 
     def _get_provider(self, provider_name: Literal["runpod", "vastai"]) -> CloudProvider:
         if provider_name == "vastai":
@@ -323,6 +360,7 @@ class FactoryService:
         bootstrap_models: bool = True,
         provider: Literal["runpod", "vastai"] | None = None,
         engine: Literal["wan22", "ltx23", "ltx25"] = "ltx23",
+        role: str | None = None,
         prompt_enhance: bool = False,
         prompt_enhance_backend: Literal["openrouter", "pod"] = "openrouter",
     ) -> dict[str, Any]:
@@ -330,29 +368,35 @@ class FactoryService:
         if not ssh_pub.exists():
             raise FileNotFoundError(f"SSH public key missing: {ssh_pub}")
 
-        existing_state = load_active_factory_state(self.settings)
+        resolved_role = self._resolve_role(role, engine)
+        existing_state = self._state_for_role(resolved_role.role)
         if existing_state is not None:
-            cur = await self.factory_status()
-            if cur.get("tunnel_alive") and cur.get("comfy_reachable"):
+            cur = await self._pod_status(resolved_role.role, existing_state)
+            if cur["tunnel_alive"] and cur["comfy_reachable"]:
                 return {
                     **existing_state.model_dump(),
                     "reused_existing": True,
                     "bootstrap_models_started": False,
                 }
             raise CloudProviderError(
-                f"Active factory state already tracks {existing_state.provider} instance "
-                f"{existing_state.pod_id} (tunnel_alive={cur.get('tunnel_alive')}). "
-                "Run factory_down before provisioning a new instance, or resume the existing instance."
+                f"Role '{resolved_role.role}' already tracks {existing_state.provider} instance "
+                f"{existing_state.pod_id} (tunnel_alive={cur['tunnel_alive']}). "
+                "Run factory_down for that role before provisioning a new instance, or resume it."
             )
 
         resolved_provider: Literal["runpod", "vastai"] = provider or self.settings.cloud_provider
         vol_id = network_volume_id if network_volume_id is not None else self.settings.runpod_network_volume_id
+        # The role manifest names the .env key that overrides its container image; the engine map is
+        # the fallback so engine-only callers behave exactly as before.
         image_by_engine = {
             "ltx23": self.settings.ltx23_container_image,
             "ltx25": self.settings.ltx25_container_image,
             "wan22": self.settings.container_image,
         }
-        selected_image = image_by_engine.get(engine, self.settings.container_image)
+        selected_image = (
+            getattr(self.settings, resolved_role.container_image_env.lower(), None)
+            or image_by_engine.get(engine, self.settings.container_image)
+        )
         cloud = self._get_provider(resolved_provider)
 
         if resolved_provider == "vastai" and hasattr(cloud, "list_instances"):
@@ -374,7 +418,7 @@ class FactoryService:
                     f"already present on account: {desc}. Reuse or terminate them before calling factory_up."
                 )
 
-        gpu = await cloud.find_best_gpu(gpu_filter, max_price_hr)
+        gpu = await cloud.find_best_gpu(gpu_filter, max_price_hr, min_vram_gb=resolved_role.min_vram_gb)
 
         candidate_gpus: list[dict[str, Any]] = [gpu]
         if resolved_provider == "vastai":
@@ -402,13 +446,14 @@ class FactoryService:
             state = ActiveFactoryState(
                 provider=resolved_provider,
                 engine=engine,
+                role=resolved_role.role,
                 pod_id=pod["id"],
                 gpu_name=gpu_cand.get("displayName", gpu_cand["id"]),
                 vram_gb=int(gpu_cand.get("memoryInGb", 48)),
                 hourly_rate_usd=float(gpu_cand["effective_price"]),
                 ssh_host="",
                 ssh_port=22,
-                local_comfy_port=self.settings.comfy_local_port,
+                local_comfy_port=self.allocate_local_port(exclude_role=resolved_role.role),
                 tunnel_pid=None,
                 network_volume_id=(vol_id or None) if resolved_provider == "runpod" else None,
                 datacenter_id=(self.settings.runpod_datacenter_id or None) if resolved_provider == "runpod" else None,
@@ -486,99 +531,156 @@ class FactoryService:
         save_active_factory_state(state, self.settings)
         return {**state.model_dump(), "bootstrap_models_started": bootstrap_models}
 
-    async def factory_down(self, confirm: bool = False) -> dict[str, Any]:
-        """TERMINATE the active pod (destructive). Requires ``confirm=True``.
+    async def factory_down(self, confirm: bool = False, role: str | None = None) -> dict[str, Any]:
+        """TERMINATE tracked pod(s) (destructive). Requires ``confirm=True``.
 
         Pod lifecycle rule: never terminate without explicit user approval. Without ``confirm``
-        this returns a refusal; use :meth:`factory_pause` to stop billing while keeping the pod.
+        this returns a refusal; use :meth:`factory_pause` to stop billing while keeping the pods.
+        ``role`` limits the operation to one worker role; omitting it terminates every tracked pod.
         """
-        state = load_active_factory_state(self.settings)
-        if state is None:
+        targets = self._fleet_targets(role)
+        if not targets:
+            fleet = self._fleet()
+            if role and fleet is not None and fleet.pods:
+                return {
+                    "status": "idle",
+                    "message": f"No tracked pod for role '{role}'.",
+                    "roles": fleet.roles(),
+                }
             return {"status": "idle", "message": "No active factory pod."}
         if not confirm:
             return {
                 "status": "confirmation_required",
                 "message": (
-                    "factory_down TERMINATES and destroys the pod (and its /workspace state). "
-                    "Re-call with confirm=True to proceed, or use factory_pause to stop billing "
-                    "while keeping the pod."
+                    f"factory_down TERMINATES {len(targets)} pod(s) and destroys their /workspace "
+                    "state. Re-call with confirm=True to proceed, or use factory_pause to stop "
+                    "billing while keeping them."
                 ),
-                "provider": state.provider,
-                "pod_id": state.pod_id,
-                "paused": state.paused,
+                "roles": sorted(targets),
+                "pods": [
+                    {
+                        "role": target_role,
+                        "pod_id": state.pod_id,
+                        "provider": state.provider,
+                        "paused": state.paused,
+                    }
+                    for target_role, state in targets.items()
+                ],
             }
-        SSHTunnelManager.stop_tunnel(state.tunnel_pid)
-        if state.provider == "vastai":
-            vast_key = self.settings.resolved_vast_api_key()
-            if vast_key:
-                provider = VastAIProvider(
-                    vast_key,
-                    ghcr_username=self.settings.ghcr_username,
-                    ghcr_token=self.settings.ghcr_token,
-                )
-                await provider.terminate_pod(state.pod_id)
-        elif self.settings.runpod_api_key:
-            provider = RunPodProvider(self.settings.runpod_api_key)
-            await provider.terminate_pod(state.pod_id)
-        clear_active_factory_state(self.settings)
-        return {"status": "terminated", "provider": state.provider, "pod_id": state.pod_id}
-
-    async def factory_pause(self) -> dict[str, Any]:
-        """Stop the active pod (RunPod podStop / Vast stopped): billing stops, pod + volume kept."""
-        state = load_active_factory_state(self.settings)
-        if state is None:
-            return {"status": "idle", "message": "No active factory pod."}
-        provider = self._get_provider(state.provider)
-        await provider.pause_pod(state.pod_id)
-        SSHTunnelManager.stop_tunnel(state.tunnel_pid)
-        state.tunnel_pid = None
-        state.paused = True
-        save_active_factory_state(state, self.settings)
-        return {
-            "status": "paused",
-            "provider": state.provider,
-            "pod_id": state.pod_id,
-            "message": "Pod stopped; billing halted, pod + volume kept. Use factory_resume to continue.",
-        }
-
-    async def factory_resume(self) -> dict[str, Any]:
-        """Resume a paused pod and re-open its SSH tunnel (ports may change on resume)."""
-        state = load_active_factory_state(self.settings)
-        if state is None:
-            return {"status": "idle", "message": "No active factory pod."}
-        provider = self._get_provider(state.provider)
-        await provider.resume_pod(state.pod_id)
-        state.paused = False
-        save_active_factory_state(state, self.settings)
-        try:
-            ssh_host, ssh_port = await provider.wait_for_ssh_endpoint(state.pod_id)
-            state.ssh_host, state.ssh_port = ssh_host, ssh_port
-            tunnel = SSHTunnelManager(
-                ssh_host, ssh_port, self.settings.resolved_ssh_key(), local_port=state.local_comfy_port
+        terminated: list[dict[str, Any]] = []
+        for target_role, state in targets.items():
+            SSHTunnelManager.stop_tunnel(state.tunnel_pid)
+            await self._terminate_pod(state)
+            remove_fleet_role(target_role, self.settings)
+            terminated.append(
+                {"role": target_role, "pod_id": state.pod_id, "provider": state.provider}
             )
-            state.tunnel_pid = tunnel.start_tunnel()
+        payload: dict[str, Any] = {
+            "status": "terminated",
+            "count": len(terminated),
+            "pods": terminated,
+        }
+        if len(terminated) == 1:  # single-pod callers read these directly
+            payload["provider"] = terminated[0]["provider"]
+            payload["pod_id"] = terminated[0]["pod_id"]
+            payload["role"] = terminated[0]["role"]
+        return payload
+
+    async def factory_pause(self, role: str | None = None) -> dict[str, Any]:
+        """Stop tracked pod(s) (RunPod podStop / Vast stopped): billing stops, pods + volume kept.
+
+        ``role`` limits the operation to one worker role; omitting it pauses every tracked pod.
+        """
+        targets = self._fleet_targets(role)
+        if not targets:
+            return {"status": "idle", "message": "No active factory pod."}
+        paused: list[dict[str, Any]] = []
+        for target_role, state in targets.items():
+            provider = self._get_provider(state.provider)
+            await provider.pause_pod(state.pod_id)
+            SSHTunnelManager.stop_tunnel(state.tunnel_pid)
+            state.tunnel_pid = None
+            state.paused = True
             save_active_factory_state(state, self.settings)
-        except Exception as exc:  # noqa: BLE001
+            paused.append(
+                {"role": target_role, "pod_id": state.pod_id, "provider": state.provider}
+            )
+        payload: dict[str, Any] = {
+            "status": "paused",
+            "count": len(paused),
+            "pods": paused,
+            "message": "Pod(s) stopped; billing halted, pods + volume kept. Use factory_resume to continue.",
+        }
+        if len(paused) == 1:
+            payload["provider"] = paused[0]["provider"]
+            payload["pod_id"] = paused[0]["pod_id"]
+            payload["role"] = paused[0]["role"]
+        return payload
+
+    async def factory_resume(self, role: str | None = None) -> dict[str, Any]:
+        """Resume paused pod(s) and re-open their SSH tunnels (ports may change on resume).
+
+        ``role`` limits the operation to one worker role; omitting it resumes every tracked pod.
+        """
+        targets = self._fleet_targets(role)
+        if not targets:
+            return {"status": "idle", "message": "No active factory pod."}
+        resumed: list[dict[str, Any]] = []
+        first_error: dict[str, Any] | None = None
+        for target_role, state in targets.items():
+            provider = self._get_provider(state.provider)
+            await provider.resume_pod(state.pod_id)
+            state.paused = False
             save_active_factory_state(state, self.settings)
+            try:
+                ssh_host, ssh_port = await provider.wait_for_ssh_endpoint(state.pod_id)
+                state.ssh_host, state.ssh_port = ssh_host, ssh_port
+                tunnel = SSHTunnelManager(
+                    ssh_host,
+                    ssh_port,
+                    self.settings.resolved_ssh_key(),
+                    local_port=state.local_comfy_port,
+                )
+                state.tunnel_pid = tunnel.start_tunnel()
+                save_active_factory_state(state, self.settings)
+                resumed.append(
+                    {
+                        "role": target_role,
+                        "pod_id": state.pod_id,
+                        "provider": state.provider,
+                        "ssh_host": ssh_host,
+                        "ssh_port": ssh_port,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                save_active_factory_state(state, self.settings)
+                if first_error is None:
+                    first_error = {
+                        "role": target_role,
+                        "pod_id": state.pod_id,
+                        "error": str(exc),
+                    }
+        if first_error is not None:
             return {
                 "status": "resumed_no_tunnel",
-                "provider": state.provider,
-                "pod_id": state.pod_id,
-                "error": str(exc),
+                **first_error,
                 "message": "Pod resumed but the tunnel/SSH endpoint was not ready; call factory_attach.",
             }
-        return {
-            "status": "resumed",
-            "provider": state.provider,
-            "pod_id": state.pod_id,
-            "ssh_host": ssh_host,
-            "ssh_port": ssh_port,
-        }
+        payload: dict[str, Any] = {"status": "resumed", "count": len(resumed), "pods": resumed}
+        if len(resumed) == 1:
+            payload["pod_id"] = resumed[0]["pod_id"]
+            payload["ssh_host"] = resumed[0]["ssh_host"]
+            payload["ssh_port"] = resumed[0]["ssh_port"]
+            payload["role"] = resumed[0]["role"]
+        return payload
 
-    async def factory_attach(self) -> dict[str, Any]:
+    async def factory_attach(self, role: str | None = None) -> dict[str, Any]:
         """Re-attach to an already-provisioned pod: (re)open the SSH tunnel if needed and report
-        ComfyUI reachability. Recovery path for an interrupted or timed-out ``factory_up``."""
-        state = load_active_factory_state(self.settings)
+        ComfyUI reachability. Recovery path for an interrupted or timed-out ``factory_up``.
+
+        ``role`` selects one worker role; omitting it attaches to the primary pod.
+        """
+        state = self._state_for_role(role)
         if state is None:
             return {"status": "idle", "message": "No active factory pod to attach to."}
 

@@ -682,8 +682,11 @@ def save_active_fleet(fleet: ActiveFleet, settings: FactorySettings) -> Path:
 def save_active_factory_state(state: ActiveFactoryState, settings: FactorySettings) -> Path:
     """Upsert one pod into the fleet (other roles preserved) and persist it.
 
-    Kept for compatibility with single-pod callers; the pod is keyed by its worker role.
+    Kept for compatibility with single-pod callers; the pod is keyed by its worker role, which is
+    resolved from the engine when the caller did not set one (so legacy states and role-driven
+    callers agree on the key).
     """
+    state.role = state.role or _legacy_role(state.engine)
     fleet = load_active_fleet(settings) or ActiveFleet()
     fleet.upsert(state)
     return save_active_fleet(fleet, settings)

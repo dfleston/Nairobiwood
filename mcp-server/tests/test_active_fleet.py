@@ -7,6 +7,8 @@ import os
 import stat
 from pathlib import Path
 
+import pytest
+
 from comfy_factory_mcp.cloud_providers import (
     clear_active_factory_state,
     load_active_factory_state,
@@ -202,3 +204,115 @@ async def test_factory_status_reports_the_fleet(tmp_path: Path, monkeypatch) -> 
     assert status["pod_id"] == "pod_video"
     assert status["comfy_reachable"] is False
     assert status["comfy_url"].endswith(":8188")
+
+
+# --- 2c: role-aware lifecycle ----------------------------------------------------------------
+
+
+class _Recorder:
+    """Minimal provider stub recording pause/resume calls."""
+
+    def __init__(self) -> None:
+        self.paused: list[str] = []
+        self.resumed: list[str] = []
+        self.terminated: list[str] = []
+
+    async def pause_pod(self, pod_id: str) -> None:
+        self.paused.append(pod_id)
+
+    async def resume_pod(self, pod_id: str) -> None:
+        self.resumed.append(pod_id)
+
+    async def wait_for_ssh_endpoint(self, pod_id: str) -> tuple[str, int]:
+        return ("198.51.100.7", 22022)
+
+
+class _NoopTunnel:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        pass
+
+    def start_tunnel(self) -> int:
+        return 4242
+
+    @staticmethod
+    def stop_tunnel(pid: int | None) -> None:
+        return None
+
+    @staticmethod
+    def is_pid_alive(pid: int | None) -> bool:
+        return bool(pid)
+
+
+def test_resolve_role_from_engine_or_explicit(tmp_path: Path) -> None:
+    svc = FactoryService(settings=_settings(tmp_path))
+    assert svc._resolve_role(None, "ltx25").role == "video-ltx25"
+    assert svc._resolve_role(None, "ltx23").role == "video-ltx23"
+    assert svc._resolve_role(None, "wan22").role == "video-wan22"
+    assert svc._resolve_role("keyframes", "ltx23").role == "keyframes"
+    with pytest.raises(ValueError):
+        svc._resolve_role("not-a-role", "ltx23")
+
+
+async def test_per_role_lifecycle_targets_one_pod(tmp_path: Path, monkeypatch) -> None:
+    """Phase 2c: pause/down with a role affect only that role's pod; no role means every pod."""
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("video-ltx25", pod_id="pod_video"))
+    fleet.upsert(_pod("keyframes", engine="ltx23", pod_id="pod_kf"))
+    save_active_fleet(fleet, settings)
+
+    recorder = _Recorder()
+    svc = FactoryService(settings=settings)
+    monkeypatch.setattr(svc, "_get_provider", lambda p: recorder)
+    monkeypatch.setattr("comfy_factory_mcp.service.SSHTunnelManager", _NoopTunnel)
+    terminated: list[str] = []
+
+    async def _fake_terminate(state: ActiveFactoryState) -> None:
+        terminated.append(state.pod_id)
+
+    monkeypatch.setattr(svc, "_terminate_pod", _fake_terminate)
+
+    paused = await svc.factory_pause(role="keyframes")
+    assert paused["status"] == "paused"
+    assert recorder.paused == ["pod_kf"]
+    after_pause = load_active_fleet(settings)
+    assert after_pause is not None
+    assert after_pause.get("keyframes").paused is True  # type: ignore[union-attr]
+    assert after_pause.get("video-ltx25").paused is False  # type: ignore[union-attr]
+
+    # The refusal still applies, and lists every tracked role.
+    refusal = await svc.factory_down()
+    assert refusal["status"] == "confirmation_required"
+    assert sorted(refusal["roles"]) == ["keyframes", "video-ltx25"]
+
+    # A role-scoped down leaves the other pod tracked.
+    res = await svc.factory_down(confirm=True, role="keyframes")
+    assert res["status"] == "terminated"
+    assert res["count"] == 1
+    assert terminated == ["pod_kf"]
+    left = load_active_fleet(settings)
+    assert left is not None and left.roles() == ["video-ltx25"]
+
+    # Omitting the role terminates everything.
+    all_down = await svc.factory_down(confirm=True)
+    assert all_down["count"] == 1
+    assert terminated == ["pod_kf", "pod_video"]
+    assert load_active_fleet(settings) is None
+
+
+async def test_pause_every_role_when_no_role_is_given(tmp_path: Path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("video-ltx25", pod_id="pod_video"))
+    fleet.upsert(_pod("keyframes", engine="ltx23", pod_id="pod_kf"))
+    save_active_fleet(fleet, settings)
+
+    recorder = _Recorder()
+    svc = FactoryService(settings=settings)
+    monkeypatch.setattr(svc, "_get_provider", lambda p: recorder)
+    monkeypatch.setattr("comfy_factory_mcp.service.SSHTunnelManager", _NoopTunnel)
+
+    res = await svc.factory_pause()
+    assert res["status"] == "paused"
+    assert res["count"] == 2
+    assert sorted(recorder.paused) == ["pod_kf", "pod_video"]

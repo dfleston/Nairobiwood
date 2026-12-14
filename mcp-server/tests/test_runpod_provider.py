@@ -180,7 +180,7 @@ async def test_factory_up_opens_tunnel_before_bootstrap_and_persists_provisional
         def __init__(self, api_key: str) -> None:
             pass
 
-        async def find_best_gpu(self, gpu_filter: str, max_price_hr: float) -> dict:
+        async def find_best_gpu(self, gpu_filter: str, max_price_hr: float, min_vram_gb: int = 48) -> dict:
             call_order.append("find_best_gpu")
             return {"id": "NVIDIA L40S", "displayName": "L40S", "memoryInGb": 48, "effective_price": 0.79}
 
