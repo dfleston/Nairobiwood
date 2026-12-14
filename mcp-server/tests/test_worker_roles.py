@@ -161,6 +161,34 @@ def test_roles_bind_comfyui_to_loopback() -> None:
         assert role.comfy_port == 8188
 
 
+def test_manifest_entries_are_either_a_file_or_a_repo_snapshot() -> None:
+    """A `*` filename means "the whole repo"; every other entry must name a file and its target.
+
+    `_bootstrap.sh` used to hand `*` straight to `hf_hub_download`, which asked HuggingFace for a
+    file literally named `*` and got a 404 - the bootstrap died there and ComfyUI never started,
+    so a `flux3` pod booted with every weight staged except Florence-2 and no server.
+    """
+    manifests = sorted((REPO_ROOT / "infra").rglob("*models_manifest.json"))
+    assert manifests, "no weight manifests found"
+    for manifest in manifests:
+        for entry in json.loads(manifest.read_text(encoding="utf-8")):
+            filename = entry.get("filename", "")
+            target = entry.get("target_filename", "")
+            where = f"{manifest.relative_to(REPO_ROOT)}:{entry.get('id')}"
+            if filename in ("", "*"):
+                assert not target, f"{where}: a repo snapshot must not set target_filename"
+            else:
+                assert target, f"{where}: a single-file entry needs target_filename"
+
+
+def test_bootstrapper_supports_the_repo_snapshots_the_manifests_declare() -> None:
+    """Florence-2 and Qwen2.5-VL are declared as snapshots, so the bootstrapper must pull them."""
+    script = (REPO_ROOT / "infra" / "roles" / "_bootstrap.sh").read_text(encoding="utf-8")
+    assert "snapshot_download" in script, (
+        "infra/roles/_bootstrap.sh must handle a `*` manifest entry with snapshot_download"
+    )
+
+
 def test_container_image_env_names_are_unique() -> None:
     envs = [role.container_image_env for role in wr.load_all_roles().values()]
     assert len(envs) == len(set(envs))

@@ -70,7 +70,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
 
 manifest_path = Path(sys.argv[1])
 target_dir = Path(sys.argv[2])
@@ -80,33 +80,62 @@ if not manifest_path.exists():
     sys.exit(0)
 
 entries = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def is_snapshot(entry):
+    """A `*` filename (or no target name) means the whole repo, not one file.
+
+    `microsoft/Florence-2-large` ships as a folder - config, processor, tokenizer and weights - and
+    the ComfyUI-Florence2 node loads it as one. Passing `*` to hf_hub_download asks HuggingFace for a
+    file literally named `*` and gets a 404, which killed the bootstrap before ComfyUI ever started.
+    """
+    return str(entry.get("filename") or "") in ("", "*") and not entry.get("target_filename")
+
+
 for idx, entry in enumerate(entries, start=1):
     repo_id = entry["repo_id"]
-    filename = entry["filename"]
     subdir = entry["target_subdir"]
-    target_name = entry["target_filename"]
-    dest_path = target_dir / subdir / target_name
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot = is_snapshot(entry)
+    dest_dir = target_dir / subdir if snapshot else None
+    dest_path = None if snapshot else target_dir / subdir / entry["target_filename"]
+    label = f"{subdir}/ (snapshot)" if snapshot else f"{subdir}/{entry['target_filename']}"
 
-    if dest_path.exists() and dest_path.stat().st_size > 1024 * 1024:
-        print(f"[{idx}/{len(entries)}] [CACHED] {subdir}/{target_name} "
-              f"({dest_path.stat().st_size / 1e9:.2f} GB)", flush=True)
+    if snapshot:
+        done = dest_dir.is_dir() and any(dest_dir.iterdir())
+    else:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        done = dest_path.exists() and dest_path.stat().st_size > 1024 * 1024
+
+    if done:
+        size = "" if snapshot else f" ({dest_path.stat().st_size / 1e9:.2f} GB)"
+        print(f"[{idx}/{len(entries)}] [CACHED] {label}{size}", flush=True)
         continue
 
-    print(f"[{idx}/{len(entries)}] [DOWNLOADING] {subdir}/{target_name} from {repo_id}...", flush=True)
-    stage = dest_path.parent / f".tmp_{target_name}"
+    print(f"[{idx}/{len(entries)}] [DOWNLOADING] {label} from {repo_id}...", flush=True)
+    stage = target_dir / f".tmp_entry_{idx}"
     try:
-        downloaded = hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(stage))
-        shutil.move(downloaded, dest_path)
-        shutil.rmtree(stage, ignore_errors=True)
+        if snapshot:
+            # Download into a staging dir and move it into place, so a partial pull is never left
+            # behind looking like a completed cache entry.
+            shutil.rmtree(stage, ignore_errors=True)
+            snapshot_download(repo_id=repo_id, local_dir=str(stage))
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            dest_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(stage), str(dest_dir))
+        else:
+            downloaded = hf_hub_download(
+                repo_id=repo_id, filename=entry["filename"], local_dir=str(stage)
+            )
+            shutil.move(downloaded, dest_path)
+            shutil.rmtree(stage, ignore_errors=True)
     except Exception as exc:  # noqa: BLE001
         shutil.rmtree(stage, ignore_errors=True)
         if entry.get("optional"):
-            print(f"[{idx}/{len(entries)}] [SKIP] optional {subdir}/{target_name}: {exc}", flush=True)
+            print(f"[{idx}/{len(entries)}] [SKIP] optional {label}: {exc}", flush=True)
             continue
         raise
-    print(f"[{idx}/{len(entries)}] [READY] {subdir}/{target_name} "
-          f"({dest_path.stat().st_size / 1e9:.2f} GB)", flush=True)
+    size = "" if snapshot else f" ({dest_path.stat().st_size / 1e9:.2f} GB)"
+    print(f"[{idx}/{len(entries)}] [READY] {label}{size}", flush=True)
 PY
 
 # --- 5. Promote this role's weights to the fast tier (local NVMe) ------------------
@@ -143,8 +172,26 @@ entries = json.loads(manifest_path.read_text(encoding="utf-8"))
 copied = cached = missing = 0
 for entry in entries:
     subdir = entry.get("target_subdir")
+    if not subdir:
+        continue
+    if str(entry.get("filename") or "") in ("", "*") and not entry.get("target_filename"):
+        # Repo snapshot (e.g. Florence-2): stage the whole directory as one unit.
+        src_dir, dst_dir = shared_dir / subdir, staging_dir / subdir
+        if not src_dir.is_dir():
+            missing += 1
+            print(f"  [STAGE-SKIP] {subdir}/ (snapshot): not on the shared tier yet", flush=True)
+            continue
+        if dst_dir.is_dir() and any(dst_dir.iterdir()):
+            cached += 1
+            continue
+        dst_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(dst_dir, ignore_errors=True)
+        shutil.copytree(src_dir, dst_dir)
+        copied += 1
+        print(f"  [STAGED] {subdir}/ (snapshot)", flush=True)
+        continue
     name = entry.get("target_filename") or Path(str(entry.get("filename", ""))).name
-    if not subdir or not name:
+    if not name:
         continue
     src, dst = shared_dir / subdir / name, staging_dir / subdir / name
     if not src.exists():
