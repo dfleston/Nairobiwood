@@ -13,7 +13,20 @@
       "node_packs_required": ["ComfyUI-KJNodes", "ComfyUI-VideoHelperSuite"],
       "outputs": ["keyframes/start_frame.png", "keyframes/end_frame.png"],
       "models_missing_acknowledged": [],
-      "notes": "A FLUX.1 workflow (renamed from wan22_keyframes in A2). Becomes flux3_keyframes when the FLUX.3 role lands; the FLUX.1 set stays as the frozen legacy implementation."
+      "notes": "A FLUX.1 workflow (renamed from wan22_keyframes in A2). The FLUX.1 set stays the frozen legacy implementation; `flux3-keyframes` is the FLUX.3 successor."
+    },
+    {
+      "id": "flux3-keyframes",
+      "label": "Keyframes (FLUX.3 Image Klein + Qwen3-VL encoder)",
+      "stage": "keyframes",
+      "role": "flux3",
+      "workflow": "flux3_keyframes",
+      "engines": [],
+      "default": false,
+      "node_packs_required": ["ComfyUI-KJNodes", "ComfyUI-VideoHelperSuite"],
+      "outputs": ["keyframes/start_frame.png", "keyframes/end_frame.png"],
+      "models_missing_acknowledged": [],
+      "notes": "The FLUX.3 implementation of the keyframe stage: multi-reference + CreateBoundingBoxes + Flux3KleinEncode, one Qwen3-VL-4B encoder instead of CLIP-L + T5-XXL, and the Flux.2 VAE. Identity is reference-based, so there is deliberately no character-LoRA node. NON-DEFAULT until the live test validates it; then flip `default` here and off the FLUX.1 entry."
     },
     {
       "id": "repair",
@@ -26,7 +39,20 @@
       "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-SAM2", "ComfyUI-KJNodes"],
       "outputs": ["branches/<checkpoint>/frame_<K>_repaired.png"],
       "models_missing_acknowledged": [],
-      "notes": "A FLUX workflow (renamed from wan22_frame_repair in A2) moved to the FLUX/keyframes role, which now stages Fill + Florence-2 + SAM 2.1 and ships the Florence-2/SAM 2.1 node packs (A3). FLUX.3 i2i/i2i_bbox will replace Kontext+Fill as the diffusion core, keeping the mask front-end."
+      "notes": "A FLUX workflow (renamed from wan22_frame_repair in A2) moved to the FLUX/keyframes role, which now stages Fill + Florence-2 + SAM 2.1 and ships the Florence-2/SAM 2.1 node packs (A3). `flux3-repair` is the FLUX.3 successor."
+    },
+    {
+      "id": "flux3-repair",
+      "label": "Masked frame repair (Florence-2/SAM 2.1 mask -> FLUX.3 i2i edit)",
+      "stage": "repair",
+      "role": "flux3",
+      "workflow": "flux3_frame_repair",
+      "engines": [],
+      "default": false,
+      "node_packs_required": ["ComfyUI-Florence2", "ComfyUI-SAM2", "ComfyUI-KJNodes"],
+      "outputs": ["branches/<checkpoint>/frame_<K>_repaired.png"],
+      "models_missing_acknowledged": [],
+      "notes": "Keeps the identical Florence-2 + SAM 2.1 mask front-end and swaps the diffusion core to FLUX.3: no DualCLIPLoader, no InpaintModelConditioning (the FLUX.3 inpaint contract is unverified), so the edit is an i2i pass scoped by CreateBoundingBoxes and composited back through the mask. NON-DEFAULT until the live test validates it."
     },
     {
       "id": "video-ltx25",

@@ -107,6 +107,39 @@ def test_stage_registry_role_matches_the_engine_router() -> None:
         assert wr.role_for_stage("video", engine) == wr.role_for_engine(engine)
 
 
+# --- FLUX.3 Image Klein: the successor keyframe/repair implementation ------------------------
+
+
+def test_flux3_alternates_are_registered_but_not_default() -> None:
+    """FLUX.3 lands as a non-default alternate, so nothing changes until a live test validates it."""
+    stages = wr.load_stages()
+    assert "flux3-keyframes" in stages and "flux3-repair" in stages
+    for stage_id in ("flux3-keyframes", "flux3-repair"):
+        assert stages[stage_id].default is False, f"{stage_id} must not be the default yet"
+        assert stages[stage_id].role == "flux3"
+    # The defaults are still the FLUX.1 implementations.
+    assert wr.resolve_stage("keyframes").role == "keyframes"
+    assert wr.resolve_stage("repair").role == "keyframes"
+    assert wr.resolve_workflow("keyframes") == "flux_keyframes"
+    assert wr.resolve_workflow("repair") == "flux_frame_repair"
+
+
+def test_flux3_role_serves_both_flux3_workflows() -> None:
+    """The flux3 role must own exactly the pipelines its registry entries name."""
+    role = wr.load_all_roles()["flux3"]
+    assert role.model_family == "flux3"
+    assert set(role.serves_stages) == {"keyframes", "repair"}
+    assert role.serves_engines == ()
+    assert set(role.workflows) == {"flux3_keyframes", "flux3_frame_repair"}
+    # The mask front-end is unchanged, so the same node packs are needed.
+    assert {"ComfyUI-Florence2", "ComfyUI-SAM2"} <= set(role.node_packs)
+
+
+def test_keyframes_role_follows_the_registry_default() -> None:
+    """Two roles now serve the keyframe stage, so the registry's default must decide."""
+    assert wr.keyframes_role().role == "keyframes"
+
+
 def test_roles_bind_comfyui_to_loopback() -> None:
     for role in wr.load_all_roles().values():
         assert role.comfy_bind == "127.0.0.1", f"{role.role} must bind ComfyUI to loopback"

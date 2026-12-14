@@ -1,0 +1,80 @@
+{
+  "character_ref_image": {
+    "node_id": "10",
+    "input_key": "image",
+    "type": "string",
+    "description": "Identity reference (master portrait or handoff frame) uploaded to ComfyUI input/"
+  },
+  "prop_ref_image": {
+    "node_id": "11",
+    "input_key": "image",
+    "type": "string",
+    "description": "Optional prop/wardrobe reference; the orchestrator drops node 11 when absent"
+  },
+  "width": {
+    "node_id": "20",
+    "input_key": "width",
+    "type": "integer",
+    "description": "Canvas width (must be divisible by 32); also raw-overridden on nodes 22 and 31"
+  },
+  "height": {
+    "node_id": "20",
+    "input_key": "height",
+    "type": "integer",
+    "description": "Canvas height (must be divisible by 32); also raw-overridden on nodes 22 and 31"
+  },
+  "bounding_boxes": {
+    "node_id": "20",
+    "input_key": "boxes_json",
+    "type": "string",
+    "description": "JSON list of {id, ref_idx, bbox, label} locking framing, props and pose"
+  },
+  "start_prompt": {
+    "node_id": "21",
+    "input_key": "prompt",
+    "type": "string",
+    "description": "Start Frame caption; reference images are addressed as <ref_image_0>, <ref_image_1>"
+  },
+  "end_prompt": {
+    "node_id": "30",
+    "input_key": "prompt",
+    "type": "string",
+    "description": "End Frame caption, anchored to the generated Start Frame"
+  },
+  "steps": {
+    "node_id": "23",
+    "input_key": "steps",
+    "type": "integer",
+    "description": "Sampler steps (16 is the FLUX.3 Klein schedule); also raw-overridden on node 32"
+  },
+  "cfg": {
+    "node_id": "23",
+    "input_key": "cfg",
+    "type": "float",
+    "description": "CFG (1.0 for Klein); also raw-overridden on node 32"
+  },
+  "start_seed": {
+    "node_id": "23",
+    "input_key": "seed",
+    "type": "integer",
+    "description": "Start Frame seed"
+  },
+  "end_seed": {
+    "node_id": "32",
+    "input_key": "seed",
+    "type": "integer",
+    "description": "End Frame seed"
+  },
+  "start_prefix": {
+    "node_id": "25",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Output filename prefix for the Start Frame"
+  },
+  "end_prefix": {
+    "node_id": "34",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Output filename prefix for the End Frame"
+  }
+}

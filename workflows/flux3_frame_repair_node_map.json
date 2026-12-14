@@ -1,0 +1,62 @@
+{
+  "frame_raw_image": {
+    "node_id": "1",
+    "input_key": "image",
+    "type": "string",
+    "description": "Raw Frame K to repair"
+  },
+  "mask_override_image": {
+    "node_id": "2",
+    "input_key": "image",
+    "type": "string",
+    "description": "Optional brushed mask; the orchestrator drops nodes 3-6 when supplied"
+  },
+  "mask_target_text": {
+    "node_id": "4",
+    "input_key": "text_input",
+    "type": "string",
+    "description": "Phrase to ground (e.g. 'the hands'); ignored when a brushed mask is supplied"
+  },
+  "repair_prompt": {
+    "node_id": "21",
+    "input_key": "prompt",
+    "type": "string",
+    "description": "FLUX.3 edit instruction; the raw frame is addressed as <ref_image_0>"
+  },
+  "width": {
+    "node_id": "20",
+    "input_key": "width",
+    "type": "integer",
+    "description": "Canvas width (must be divisible by 32); also raw-overridden on node 22"
+  },
+  "height": {
+    "node_id": "20",
+    "input_key": "height",
+    "type": "integer",
+    "description": "Canvas height (must be divisible by 32); also raw-overridden on node 22"
+  },
+  "bounding_boxes": {
+    "node_id": "20",
+    "input_key": "boxes_json",
+    "type": "string",
+    "description": "JSON list of {id, ref_idx, bbox, label} scoping the edit"
+  },
+  "inpaint_denoise": {
+    "node_id": "23",
+    "input_key": "denoise",
+    "type": "float",
+    "description": "Edit denoise; keep below 1.0 so unmasked pixels survive"
+  },
+  "seed": {
+    "node_id": "23",
+    "input_key": "seed",
+    "type": "integer",
+    "description": "Repair seed"
+  },
+  "output_prefix": {
+    "node_id": "26",
+    "input_key": "filename_prefix",
+    "type": "string",
+    "description": "Output filename prefix for the repaired frame"
+  }
+}

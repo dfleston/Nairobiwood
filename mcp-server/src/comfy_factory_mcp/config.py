@@ -56,6 +56,9 @@ class FactorySettings(BaseSettings):
     # container_image_env lookup falls through to the engine fallback, which would provision a
     # video image for the post pod.
     post_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-post:latest")
+    # FLUX.3 Image Klein keyframes + repair (Qwen3-VL-4B encoder). The successor to
+    # keyframes_container_image; the FLUX.1 image stays as the frozen legacy implementation.
+    flux3_container_image: str = Field(default="ghcr.io/dfleston/nairobiwood-flux3:latest")
     comfy_local_port: int = Field(default=8188)
     studio_http_port: int = Field(default=8190)
     # Render each shot this much longer than the duration the bible specifies, so the editor trims

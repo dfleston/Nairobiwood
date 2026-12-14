@@ -265,8 +265,19 @@ def role_for_engine(engine: str, roles: dict[str, WorkerRole] | None = None) -> 
 
 
 def keyframes_role(roles: dict[str, WorkerRole] | None = None) -> WorkerRole:
-    """Return the role that serves the keyframe stage."""
+    """Return the role that serves the *default* keyframe stage.
+
+    More than one role can serve the keyframe stage (the FLUX.1 role and the FLUX.3 role), so the
+    registry's default entry decides - falling back to declaration order only if the registry is
+    unavailable.
+    """
     resolved = roles or load_all_roles()
+    try:
+        owner = role_for_stage("keyframes")
+    except RoleManifestError:
+        owner = ""
+    if owner and owner in resolved:
+        return resolved[owner]
     for role in resolved.values():
         if role.serves_stage("keyframes"):
             return role

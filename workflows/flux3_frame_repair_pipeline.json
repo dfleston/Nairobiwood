@@ -1,0 +1,232 @@
+{
+  "900": {
+    "class_type": "MarkdownNote",
+    "inputs": {
+      "text": "### FLUX.3 Frame Repair (Florence-2 + SAM 2.1 mask front-end -> FLUX.3 i2i edit)\n**Purpose:** Repair a single Frame K (hands, props, occlusions) without touching the rest of the frame.\n\n- **Mask front-end is unchanged from the FLUX.1 repair** (nodes 1-7): Florence-2 phrase grounding turns `mask_target_text` into a box, SAM 2.1 segments it, `GrowMaskWithBlur` softens the edge. This is what lets a director say \"fix the hands\" instead of painting a mask.\n- **Diffusion core is FLUX.3** (nodes 8-10, 21): one `CLIPLoader` (type `flux3`, Qwen3-VL-4B) + one `VAELoader` + the Klein UNET. There is deliberately **no** `DualCLIPLoader` and **no** `InpaintModelConditioning`: the FLUX.3 inpaint contract is unverified, so the edit is an i2i pass scoped by `CreateBoundingBoxes` and composited back through the SAM 2.1 mask (node 25). That uses only confirmed node classes.\n- **Node 21** takes the raw frame as `ref_image_0`, so the edit sees the pixels it is repairing.\n- **Runtime overrides (orchestrator):** `ShotDirector` sets the raw frame, the mask override (skipping nodes 3-6 when one is supplied), the repair prompt, denoise, seed and output prefix. Node classes are verified against `/object_info` before a render."
+    },
+    "_meta": {
+      "title": "READ FIRST - FLUX.3 frame repair",
+      "description": "Masked single-frame repair: Florence-2/SAM 2.1 front-end, FLUX.3 i2i edit."
+    }
+  },
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "scratch/frame_raw.png"
+    },
+    "_meta": {
+      "title": "[1] Raw Frame K",
+      "description": "The frame to repair, uploaded by ShotDirector."
+    }
+  },
+  "2": {
+    "class_type": "LoadImageMask",
+    "inputs": {
+      "image": "scratch/mask_override.png",
+      "channel": "alpha"
+    },
+    "_meta": {
+      "title": "[2] Optional Brushed Mask",
+      "description": "A Director Studio painted mask. When supplied, nodes 3-6 are dropped."
+    }
+  },
+  "3": {
+    "class_type": "DownloadAndLoadFlorence2Model",
+    "inputs": {
+      "model": "Florence-2-large",
+      "precision": "fp16"
+    },
+    "_meta": {
+      "title": "[3] Load Florence-2 (phrase grounding)",
+      "description": "Turns the mask target phrase into a box."
+    }
+  },
+  "4": {
+    "class_type": "Florence2Run",
+    "inputs": {
+      "image": ["1", 0],
+      "florence2_model": ["3", 0],
+      "text_input": "the hands",
+      "task": "caption_to_phrase_grounding",
+      "max_new_tokens": 1024,
+      "num_beams": 3,
+      "do_sample": false,
+      "output_mask_select": ""
+    },
+    "_meta": {
+      "title": "[4] Phrase Grounding",
+      "description": "text_input is the mask target phrase."
+    }
+  },
+  "5": {
+    "class_type": "DownloadAndLoadSAM2Model",
+    "inputs": {
+      "model": "sam2.1_hiera_large.safetensors",
+      "segmentor": "single_image",
+      "device": "cuda",
+      "precision": "fp16"
+    },
+    "_meta": {
+      "title": "[5] Load SAM 2.1",
+      "description": "Segmentation model for the grounded box."
+    }
+  },
+  "6": {
+    "class_type": "Sam2Segmentation",
+    "inputs": {
+      "sam2_model": ["5", 0],
+      "image": ["1", 0],
+      "keep_model_loaded": true,
+      "coordinates_positive": ["4", 2],
+      "individual_objects": false
+    },
+    "_meta": {
+      "title": "[6] Segment the Grounded Region",
+      "description": "Produces the repair mask."
+    }
+  },
+  "7": {
+    "class_type": "GrowMaskWithBlur",
+    "inputs": {
+      "mask": ["6", 0],
+      "expand": 6,
+      "incremental_expandrate": 0.0,
+      "tapered_corners": true,
+      "flip_input": false,
+      "blur_radius": 4.0,
+      "lerp_alpha": 1.0,
+      "decay_factor": 1.0,
+      "fill_holes": true
+    },
+    "_meta": {
+      "title": "[7] Grow + Feather the Mask",
+      "description": "A slightly grown, feathered mask avoids a visible seam at the edit boundary."
+    }
+  },
+  "8": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_4b_int8_convrot.safetensors",
+      "type": "flux3"
+    },
+    "_meta": {
+      "title": "[8] Qwen3-VL-4B Encoder (type: flux3)",
+      "description": "FLUX.3's single encoder."
+    }
+  },
+  "9": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    },
+    "_meta": {
+      "title": "[9] FLUX.3 VAE",
+      "description": "Flux.2 VAE."
+    }
+  },
+  "10": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "flux3-image-klein-int8-convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "[10] FLUX.3 Image Klein UNET",
+      "description": "Same checkpoint as the keyframe graph."
+    }
+  },
+  "20": {
+    "class_type": "CreateBoundingBoxes",
+    "inputs": {
+      "width": 1280,
+      "height": 720,
+      "boxes_json": "[]"
+    },
+    "_meta": {
+      "title": "[20] Edit Bounding Box",
+      "description": "Scopes the i2i edit to the repaired region instead of the whole frame."
+    }
+  },
+  "21": {
+    "class_type": "Flux3KleinEncode",
+    "inputs": {
+      "clip": ["8", 0],
+      "vae": ["9", 0],
+      "prompt": "Repair the hands: anatomically correct fingers, same skin tone and lighting as the rest of the frame.",
+      "bounding_boxes": ["20", 0],
+      "ref_image_0": ["1", 0]
+    },
+    "_meta": {
+      "title": "[21] Encode Repair Edit (raw frame as reference)",
+      "description": "Output 0 positive, output 1 negative."
+    }
+  },
+  "22": {
+    "class_type": "EmptySD3LatentImage",
+    "inputs": {
+      "width": 1280,
+      "height": 720,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "[22] Repair Latent",
+      "description": "Same canvas as the source frame."
+    }
+  },
+  "23": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["10", 0],
+      "positive": ["21", 0],
+      "negative": ["21", 1],
+      "latent_image": ["22", 0],
+      "seed": 42,
+      "steps": 16,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 0.55
+    },
+    "_meta": {
+      "title": "[23] Sample the Repair",
+      "description": "denoise is a node-map parameter (inpaint_denoise); keep it well below 1.0 so the rest of the frame survives."
+    }
+  },
+  "24": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["23", 0],
+      "vae": ["9", 0]
+    },
+    "_meta": {
+      "title": "[24] Decode the Edit",
+      "description": "The full-frame edit."
+    }
+  },
+  "25": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": ["1", 0],
+      "source": ["24", 0],
+      "mask": ["7", 0],
+      "x": 0,
+      "y": 0,
+      "resize_source": false
+    },
+    "_meta": {
+      "title": "[25] Composite the Edit Through the Mask",
+      "description": "Only the masked region is replaced, so untouched pixels stay identical to the source frame."
+    }
+  },
+  "26": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["25", 0],
+      "filename_prefix": "scratch/flux3_repair/frame_repaired"
+    },
+    "_meta": {
+      "title": "[26] Save Repaired Frame",
+      "description": "ShotDirector downloads this as frame_<K>_repaired.png."
+    }
+  }
+}
