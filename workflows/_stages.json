@@ -1,0 +1,108 @@
+{
+  "version": "1.0.0",
+  "_comment": "The stage registry: one entry per runnable pipeline, joining it to the worker role that owns it. This is the routing table the orchestrator should use instead of hard-coded workflow stems, and the input to the dependency test (mcp-server/tests/test_workflow_dependencies.py). A2 will correct the `role` fields and rename the misleadingly-prefixed workflows; A3 will empty every `models_missing_acknowledged` list by fixing the role manifests.",
+  "stages": [
+    {
+      "id": "keyframes",
+      "label": "Keyframes - start frame (T2I) + Kontext-anchored end frame",
+      "stage": "keyframes",
+      "role": "keyframes",
+      "workflow": "wan22_keyframes",
+      "engines": [],
+      "outputs": ["keyframes/start_frame.png", "keyframes/end_frame.png"],
+      "models_missing_acknowledged": [],
+      "notes": "A FLUX workflow despite the wan22_ prefix. Becomes flux3_keyframes when the FLUX.3 role lands (A2)."
+    },
+    {
+      "id": "repair",
+      "label": "Masked frame repair (Florence-2 phrase grounding -> SAM 2.1 -> Kontext/Fill inpaint)",
+      "stage": "repair",
+      "role": "video-wan22",
+      "workflow": "wan22_frame_repair",
+      "engines": [],
+      "outputs": ["branches/<checkpoint>/frame_<K>_repaired.png"],
+      "models_missing_acknowledged": [
+        "ae.safetensors",
+        "clip_l.safetensors",
+        "flux1-fill-dev-fp8.safetensors",
+        "flux1-kontext-dev-fp8.safetensors",
+        "sam2.1_hiera_large.safetensors",
+        "t5xxl_fp8_e4m3fn.safetensors"
+      ],
+      "notes": "A FLUX workflow mis-owned by the Wan role (A2 moves it to the FLUX/keyframes role). All six models are missing from that role's manifest (A3)."
+    },
+    {
+      "id": "video-ltx25",
+      "label": "Video - LTX-2.5 22B joint audio-video, two-stage",
+      "stage": "video",
+      "role": "video-ltx25",
+      "workflow": "ltx25_video_from_keyframes",
+      "engines": ["ltx25"],
+      "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
+      "models_missing_acknowledged": [],
+      "notes": "The default video stage. Native joint audio, so no separate foley pass is needed."
+    },
+    {
+      "id": "video-ltx23",
+      "label": "Video - LTX-2.3 22B joint audio-video, two-stage",
+      "stage": "video",
+      "role": "video-ltx23",
+      "workflow": "ltx23_video_from_keyframes",
+      "engines": ["ltx23"],
+      "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
+      "models_missing_acknowledged": [
+        "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
+      ],
+      "notes": "The optional IC-LoRA (structural/pose control) is referenced but staged nowhere; C1 wires it as an opt-in and A3 stages it."
+    },
+    {
+      "id": "video-wan22",
+      "label": "Video - Wan 2.2 14B MoE I2V/FLF2V (legacy engine, chained from FLUX keyframes)",
+      "stage": "video",
+      "role": "video-wan22",
+      "workflow": "wan22_video_from_keyframes",
+      "engines": ["wan22"],
+      "outputs": ["<shot>_master.mkv", "<shot>_preview.mp4"],
+      "models_missing_acknowledged": ["depth_anything_v2_vitl.pth"],
+      "notes": "No native audio (needs the post stage). The depth checkpoint is only needed for the optional driving-video control path."
+    },
+    {
+      "id": "continue",
+      "label": "Continue - Pause-and-Pivot tail regeneration from a repaired frame",
+      "stage": "continue",
+      "role": "video-wan22",
+      "workflow": "wan22_frame_continue",
+      "engines": ["wan22"],
+      "outputs": ["branches/<branch>/<branch>_master.mkv", "branches/<branch>/<branch>_preview.mp4"],
+      "models_missing_acknowledged": [],
+      "notes": "Has an LTX twin branch in continue_from_repaired_frame. The LatentSync lip-sync branch is being removed (C2); its weights are node-defaulted, not named here."
+    },
+    {
+      "id": "post",
+      "label": "Post - RIFE frame interpolation (+ MMAudio foley for engines without native audio)",
+      "stage": "post",
+      "role": "video-wan22",
+      "workflow": "wan22_post_export",
+      "engines": [],
+      "outputs": ["final_export.mp4"],
+      "models_missing_acknowledged": [
+        "mmaudio_large_44k_v2.safetensors",
+        "rife426.pth"
+      ],
+      "notes": "Model-agnostic. RIFE is still useful for LTX (24->48 fps); MMAudio is only needed for Wan. Both move to the new aux/post pod (A3)."
+    },
+    {
+      "id": "character-board",
+      "label": "Character turnaround board (zero-LoRA secondary cast)",
+      "stage": "keyframes",
+      "role": "video-ltx23",
+      "workflow": "ltx23_character_board",
+      "engines": [],
+      "outputs": ["<shot>_preview.mp4"],
+      "models_missing_acknowledged": [
+        "Best_FaceID_CharacterSheet_v1.0_LoRA.safetensors"
+      ],
+      "notes": "The solo-board LoRA is referenced but staged nowhere (it is not in the legacy manifest either) - A3 stages it."
+    }
+  ]
+}
