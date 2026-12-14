@@ -31,6 +31,17 @@
     "size_gb_est": 0.3
   },
   {
+    "id": "flux3_prompt_upsampler_int8",
+    "repo_id": "black-forest-labs/flux-3-image-klein-comfy",
+    "filename": "text_encoders/qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors",
+    "target_subdir": "text_encoders",
+    "target_filename": "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors",
+    "gated": true,
+    "category": "prompt_upsampler",
+    "size_gb_est": 9.0,
+    "note": "BFL: 'Do not use either model without the prompt upsampler. The model is trained on the captions it writes; a prompt sent as typed gives noticeably weaker results.' It runs in-graph via TextGenerate on a CLIPLoader (type flux3). The architecture brief said to omit the upsamplers; that was wrong - see flux3_ground_truth.md §6. The repo also ships a _w4a8 variant (used by BFL's own template) and _bf16; w4a8 is the cheapest, bf16 the most faithful."
+  },
+  {
     "id": "florence2_large",
     "repo_id": "microsoft/Florence-2-large",
     "filename": "*",
