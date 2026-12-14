@@ -98,6 +98,9 @@ def create_web_studio_app(
             "factory_status": lambda p: svc.factory_status(),
             "fleet_status": lambda p: svc.fleet_status(),
             "node_contract_status": lambda p: svc.node_contract_status(),
+            "node_contract_dump": lambda p: svc.node_contract_dump(
+                list(p.get("class_names") or []), p.get("role")
+            ),
             "factory_up": lambda p: svc.factory_up(**p),
             "factory_down": lambda p: svc.factory_down(confirm=bool(p.get("confirm"))),
             "factory_attach": lambda p: svc.factory_attach(),

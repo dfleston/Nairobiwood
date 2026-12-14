@@ -200,6 +200,17 @@ def create_mcp_server(settings: FactorySettings | None = None) -> tuple[MCPServe
         return json.dumps(await svc.node_contract_status(), indent=2)
 
     @mcp.tool(
+        name="node_contract_dump",
+        description=(
+            "Dump the declared /object_info schema (required and optional input names, outputs) of "
+            "one or more ComfyUI node classes from a live pod. Use it to confirm a node's real input "
+            "names instead of inferring them from a template or a spec. Read-only."
+        ),
+    )
+    async def node_contract_dump(class_names: list[str], role: str | None = None) -> str:
+        return json.dumps(await svc.node_contract_dump(class_names, role), indent=2)
+
+    @mcp.tool(
         name="factory_up",
         description=(
             "Provision a RunPod or Vast.ai GPU instance (>=48GB VRAM, SSH-only), bootstrap ComfyUI "

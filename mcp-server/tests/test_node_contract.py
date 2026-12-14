@@ -17,7 +17,10 @@ from comfy_factory_mcp.node_contract import (
     available_node_classes,
     check_workflow_node_contract,
     missing_node_classes,
+    missing_node_inputs,
+    node_schema,
     required_node_classes,
+    required_node_inputs,
 )
 from comfy_factory_mcp.service import FactoryService
 
@@ -69,25 +72,39 @@ def test_contract_check_agrees_with_the_graph_itself() -> None:
 
 
 class _FakeObjectInfoClient:
-    def __init__(self, classes: set[str]) -> None:
-        self._classes = classes
+    def __init__(self, info: dict) -> None:
+        self._info = info
 
-    async def object_info(self) -> dict[str, object]:
-        return {name: {} for name in self._classes}
+    async def object_info(self) -> dict:
+        return self._info
 
 
-def _classes_for_role(role: str) -> set[str]:
-    """Every node class the registry workflows owned by ``role`` need (a fully-equipped pod)."""
+def _object_info_for_role(role: str, *, drop_classes: set[str] = frozenset(), drop_inputs: set[str] = frozenset()) -> dict:
+    """A realistic /object_info for a role: every class its workflows use, declaring the inputs used.
+
+    ``drop_classes`` / ``drop_inputs`` (as ``"Class.input"``) simulate a renamed node and an invented
+    input name respectively.
+    """
+    from comfy_factory_mcp.node_contract import required_node_inputs
     from comfy_factory_mcp.worker_roles import load_stages
 
-    classes: set[str] = set()
+    info: dict = {}
     for spec in load_stages().values():
         if spec.role != role:
             continue
         path = WORKFLOWS / f"{spec.workflow}_pipeline.json"
-        if path.exists():
-            classes |= required_node_classes(json.loads(path.read_text(encoding="utf-8")))
-    return classes
+        if not path.exists():
+            continue
+        graph = json.loads(path.read_text(encoding="utf-8"))
+        for cls, keys in required_node_inputs(graph).items():
+            if cls in drop_classes:
+                continue
+            section = info.setdefault(cls, {"input": {"required": {}}})["input"]["required"]
+            for key in keys:
+                if f"{cls}.{key}" in drop_inputs:
+                    continue
+                section[key] = []
+    return info
 
 
 def _settings(tmp_path: Path) -> FactorySettings:
@@ -128,17 +145,123 @@ async def test_node_contract_status_passes_when_the_pod_registers_everything(
     fleet.upsert(_pod("keyframes"))
     save_active_fleet(fleet, settings)
 
+    info = _object_info_for_role("keyframes")
     graph = json.loads((WORKFLOWS / "flux_keyframes_pipeline.json").read_text(encoding="utf-8"))
-    classes = _classes_for_role("keyframes")
-    assert required_node_classes(graph) <= classes
+    assert required_node_classes(graph) <= set(info)
 
     svc = FactoryService(settings=settings)
-    monkeypatch.setattr(svc, "_comfy_for_role", lambda role=None: _FakeObjectInfoClient(classes))
+    monkeypatch.setattr(svc, "_comfy_for_role", lambda role=None: _FakeObjectInfoClient(info))
     status = await svc.node_contract_status()
     assert status["ok"] is True
     assert status["missing_any"] is False
     row = next(r for r in status["workflows"] if r["workflow"] == "flux_keyframes")
-    assert row["pod_active"] is True and row["checked"] is True and row["missing"] == []
+    assert row["pod_active"] is True and row["checked"] is True
+    assert row["missing"] == [] and row["bad_inputs"] == []
+
+
+async def test_node_contract_status_catches_an_invented_input_name(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A real class with a made-up input fails just as hard as a missing class."""
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("keyframes"))
+    save_active_fleet(fleet, settings)
+
+    graph = json.loads((WORKFLOWS / "flux_keyframes_pipeline.json").read_text(encoding="utf-8"))
+    info = _object_info_for_role("keyframes")
+    sample_class = sorted(required_node_classes(graph))[0]
+    sample_input = sorted(info[sample_class]["input"]["required"])[0]
+    info = _object_info_for_role("keyframes", drop_inputs={f"{sample_class}.{sample_input}"})
+
+    svc = FactoryService(settings=settings)
+    monkeypatch.setattr(svc, "_comfy_for_role", lambda role=None: _FakeObjectInfoClient(info))
+    status = await svc.node_contract_status()
+    row = next(r for r in status["workflows"] if r["workflow"] == "flux_keyframes")
+    assert f"{sample_class}.{sample_input}" in row["bad_inputs"]
+    assert status["missing_any"] is True
+    assert status["ok"] is False
+
+
+def test_required_node_inputs_skips_meta_keys_and_ui_nodes() -> None:
+    graph = {
+        "1": {"class_type": "KSampler", "inputs": {"model": ["2", 0], "seed": 7, "_meta": "x"}},
+        "2": {"class_type": "Note", "inputs": {"text": "hello"}},
+    }
+    assert required_node_inputs(graph) == {"KSampler": {"model", "seed"}}
+
+
+def test_missing_node_inputs_catches_an_invented_input_name() -> None:
+    """The failure mode this exists for: a real class, a made-up input."""
+    graph = {
+        "1": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["2", 0], "text": "hi", "ref_image_0": ["3", 0]},
+        },
+    }
+    info = {"CLIPTextEncode": {"input": {"required": {"clip": [], "text": []}}}}
+    assert missing_node_inputs(graph, info) == ["CLIPTextEncode.ref_image_0"]
+
+
+def test_missing_node_inputs_accepts_declared_optional_inputs() -> None:
+    graph = {"1": {"class_type": "N", "inputs": {"required_one": 1, "optional_one": 2}}}
+    info = {"N": {"input": {"required": {"required_one": []}, "optional": {"optional_one": []}}}}
+    assert missing_node_inputs(graph, info) == []
+
+
+def test_missing_node_inputs_ignores_a_missing_class() -> None:
+    """A missing class is missing_node_classes' job; input checks must not double-report."""
+    graph = {"1": {"class_type": "Nope", "inputs": {"anything": 1}}}
+    assert missing_node_inputs(graph, {}) == []
+
+
+def test_node_schema_reports_inputs_and_absence() -> None:
+    info = {
+        "ReferenceMultiLatent": {
+            "display_name": "Set Reference Multi Latent",
+            "category": "model/conditioning",
+            "input": {"required": {"positive": [], "resolution": []}, "optional": {"negative": []}},
+            "output": ["CONDITIONING", "CONDITIONING", "LATENT"],
+        }
+    }
+    schema = node_schema(info, "ReferenceMultiLatent")
+    assert schema["present"] is True
+    assert schema["required"] == ["positive", "resolution"]
+    assert schema["optional"] == ["negative"]
+    assert schema["outputs"] == ["CONDITIONING", "CONDITIONING", "LATENT"]
+
+    absent = node_schema(info, "Flux3KleinEncode")
+    assert absent["present"] is False
+    assert "ReferenceMultiLatent" in absent["known"]
+
+
+async def test_node_contract_dump_reads_a_live_pod(tmp_path: Path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    fleet = ActiveFleet()
+    fleet.upsert(_pod("flux3"))
+    save_active_fleet(fleet, settings)
+
+    info = {
+        "ReferenceMultiLatent": {"input": {"required": {"positive": []}, "optional": {"vae": []}}},
+    }
+
+    class _FullInfoClient:
+        async def object_info(self) -> dict:
+            return info
+
+    svc = FactoryService(settings=settings)
+    monkeypatch.setattr(svc, "_comfy_for_role", lambda role=None: _FullInfoClient())
+    out = await svc.node_contract_dump(["ReferenceMultiLatent"], role="flux3")
+    assert out["role"] == "flux3"
+    assert out["schemas"][0]["present"] is True
+    assert out["schemas"][0]["optional"] == ["vae"]
+
+
+async def test_node_contract_dump_without_a_pod(tmp_path: Path) -> None:
+    svc = FactoryService(settings=_settings(tmp_path))
+    out = await svc.node_contract_dump(["KSampler"])
+    assert out["active"] is False
+    assert out["schemas"] == []
 
 
 async def test_node_contract_status_reports_a_renamed_custom_node(
@@ -151,12 +274,12 @@ async def test_node_contract_status_reports_a_renamed_custom_node(
     save_active_fleet(fleet, settings)
 
     graph = json.loads((WORKFLOWS / "flux_keyframes_pipeline.json").read_text(encoding="utf-8"))
-    classes = _classes_for_role("keyframes")
+    info = _object_info_for_role("keyframes")
     victim = sorted(required_node_classes(graph))[0]
-    partial = classes - {victim}
+    info = _object_info_for_role("keyframes", drop_classes={victim})
 
     svc = FactoryService(settings=settings)
-    monkeypatch.setattr(svc, "_comfy_for_role", lambda role=None: _FakeObjectInfoClient(partial))
+    monkeypatch.setattr(svc, "_comfy_for_role", lambda role=None: _FakeObjectInfoClient(info))
     status = await svc.node_contract_status()
     row = next(r for r in status["workflows"] if r["workflow"] == "flux_keyframes")
     assert row["missing"] == [victim]

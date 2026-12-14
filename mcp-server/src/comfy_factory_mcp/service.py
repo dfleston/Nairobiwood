@@ -30,7 +30,11 @@ from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs, resolve_
 from comfy_factory_mcp.lora_compat import inspect_lora_architecture
 from comfy_factory_mcp.lora_trainer import LoRATrainer
 from comfy_factory_mcp.models import ActiveFactoryState, ActiveFleet, ShotManifest
-from comfy_factory_mcp.node_contract import check_workflow_node_contract
+from comfy_factory_mcp.node_contract import (
+    missing_node_classes,
+    missing_node_inputs,
+    node_schema,
+)
 from comfy_factory_mcp.qa_metrics import extract_single_frame, probe_media_info
 from comfy_factory_mcp.shot_director import ShotDirector
 from comfy_factory_mcp.ssh_tunnel import SSHTunnelManager
@@ -408,22 +412,56 @@ class FactoryService:
                 }
                 if info is not None:
                     path = self.settings.resolved_workflows_dir() / f"{workflow}_pipeline.json"
-                    row["missing"] = (
-                        check_workflow_node_contract(path, info)
-                        if path.exists()
-                        else [f"<workflow file {path.name} missing>"]
-                    )
+                    if path.exists():
+                        graph = json.loads(path.read_text(encoding="utf-8"))
+                        row["missing"] = missing_node_classes(graph, info)
+                        # A wrong *input name* on an existing class fails just as hard as a missing
+                        # class, and is far easier to write by accident.
+                        row["bad_inputs"] = missing_node_inputs(graph, info)
+                    else:
+                        row["missing"] = [f"<workflow file {path.name} missing>"]
                 elif probe_error is not None:
                     row["error"] = probe_error
                 rows.append(row)
 
-        offenders = [row for row in rows if row["missing"]]
+        offenders = [row for row in rows if row["missing"] or row.get("bad_inputs")]
         return {
             "active": bool(pods),
             "checked": sum(1 for row in rows if row["checked"]),
             "workflows": rows,
             "missing_any": bool(offenders),
             "ok": bool(pods) and not offenders,
+        }
+
+    async def node_contract_dump(self, class_names: list[str], role: str | None = None) -> dict[str, Any]:
+        """Dump the declared schema of one or more node classes from a live pod's /object_info.
+
+        This is the tool that ends guesswork: rather than inferring a node's input names from a
+        template or a brief, read what the pod actually registers. Defaults to the keyframe role's pod
+        when several are up.
+        """
+        fleet = self._fleet()
+        pods = fleet.pods if fleet is not None else {}
+        if not pods:
+            return {"active": False, "role": None, "schemas": [], "note": "no active pod to query"}
+
+        target = role or ("flux3" if "flux3" in pods else ("keyframes" if "keyframes" in pods else sorted(pods)[0]))
+        if target not in pods:
+            return {
+                "active": True,
+                "role": target,
+                "schemas": [],
+                "note": f"role '{target}' has no pod; active roles: {sorted(pods)}",
+            }
+        try:
+            info = await self._comfy_for_role(target).object_info()
+        except Exception as exc:  # noqa: BLE001
+            return {"active": True, "role": target, "schemas": [], "error": str(exc)[:300]}
+        return {
+            "active": True,
+            "role": target,
+            "node_count": len(info),
+            "schemas": [node_schema(info, name) for name in class_names],
         }
 
     async def fleet_status(self) -> dict[str, Any]:
