@@ -646,7 +646,10 @@ class FactoryService:
                         f"Failed provisioning pod {pod['id']} ({exc}) AND failed terminating it "
                         f"({term_exc}); state preserved in .active_factory.json."
                     ) from exc
-                clear_active_factory_state(self.settings)
+                # Remove ONLY this role. Clearing the whole fleet here would orphan every other
+                # role's pod - which is a live, billing instance with no bookkeeping left to reach
+                # it. It happened: provisioning flux3 wiped a running video-ltx25.
+                remove_fleet_role(resolved_role.role, self.settings)
                 state = None
                 err_lower = str(exc).lower()
                 can_retry_backup = (
@@ -700,7 +703,8 @@ class FactoryService:
                     f"Post-provision setup failed for pod {state.pod_id} ({exc}) AND teardown failed "
                     f"({term_exc}); state preserved in .active_factory.json."
                 ) from exc
-            clear_active_factory_state(self.settings)
+            # Only the role that failed; see the note in the SSH-endpoint branch above.
+            remove_fleet_role(state.role, self.settings)
             raise
 
         state.tunnel_pid = tunnel_pid

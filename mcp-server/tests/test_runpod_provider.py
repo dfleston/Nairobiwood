@@ -16,9 +16,10 @@ from comfy_factory_mcp.cloud_providers import (
     RunPodProvider,
     clear_active_factory_state,
     load_active_factory_state,
+    load_active_fleet,
     save_active_factory_state,
 )
-from comfy_factory_mcp.config import FactorySettings
+from comfy_factory_mcp.config import FactorySettings, ensure_data_dirs
 from comfy_factory_mcp.models import ActiveFactoryState
 
 
@@ -265,3 +266,89 @@ async def test_factory_up_opens_tunnel_before_bootstrap_and_persists_provisional
         await svc.factory_up()
     persisted = load_active_factory_state(settings)
     assert persisted is not None and persisted.pod_id == "pod_orphan_safe"
+
+
+async def test_failed_factory_up_for_one_role_keeps_the_other_roles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed provision must never orphan a pod that is already running and billing.
+
+    `factory_up`'s failure paths called `clear_active_factory_state()`, which deletes the whole fleet
+    file - so a failed video-ltx25 provision wiped a live flux3 entry. The pod kept billing with no
+    bookkeeping left to reach it. This pins the per-role cleanup.
+    """
+    from comfy_factory_mcp.service import FactoryService
+
+    key = tmp_path / "id_test"
+    key.write_text("PRIVATE", encoding="utf-8")
+    key.with_suffix(".pub").write_text("ssh-ed25519 AAAA test", encoding="utf-8")
+    settings = FactorySettings(
+        _env_file=None,
+        factory_data_dir=tmp_path / "factory",
+        cloud_provider="runpod",
+        runpod_api_key="rp_key",
+        ssh_key_path=key,
+    )
+    ensure_data_dirs(settings)
+    save_active_factory_state(
+        ActiveFactoryState(
+            provider="runpod",
+            engine="ltx25",
+            role="video-ltx25",
+            pod_id="pod_video",
+            gpu_name="A40",
+            vram_gb=48,
+            hourly_rate_usd=0.59,
+            ssh_host="198.51.100.7",
+            ssh_port=22022,
+            local_comfy_port=8188,
+        ),
+        settings,
+    )
+
+    class Provider:
+        async def find_best_gpu(
+            self, gpu_filter: str, max_price_hr: float, min_vram_gb: int
+        ) -> dict:
+            return {"id": "NVIDIA A40", "displayName": "A40", "memoryInGb": 48, "effective_price": 0.59}
+
+        async def provision_pod(self, **kwargs: object) -> dict:
+            return {"id": "pod_flux3", "name": "nairobiwood-factory", "costPerHr": 0.59}
+
+        async def wait_for_ssh_endpoint(self, pod_id: str) -> tuple[str, int]:
+            return ("203.0.113.9", 22033)
+
+        async def terminate_pod(self, pod_id: str) -> None:
+            return None
+
+    class FailingTunnel:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def start_tunnel(self) -> int:
+            return 4242
+
+        async def bootstrap_remote_host(
+            self, infra_dir: Path, *, bootstrap_models: bool = False
+        ) -> str:
+            raise RuntimeError("SSH bootstrap interrupted")
+
+        @staticmethod
+        def stop_tunnel(pid: int | None) -> None:
+            return None
+
+        @staticmethod
+        def is_pid_alive(pid: int | None) -> bool:
+            return bool(pid)
+
+    monkeypatch.setattr("comfy_factory_mcp.service.RunPodProvider", lambda *a, **k: Provider())
+    monkeypatch.setattr("comfy_factory_mcp.service.SSHTunnelManager", FailingTunnel)
+    svc = FactoryService(settings=settings)
+
+    with pytest.raises(RuntimeError, match="SSH bootstrap interrupted"):
+        await svc.factory_up(role="flux3", provider="runpod")
+
+    fleet = load_active_fleet(settings)
+    assert fleet is not None, "the healthy role's entry must survive the failed provision"
+    assert fleet.roles() == ["video-ltx25"]
+    assert "flux3" not in fleet.roles(), "the role that failed is cleaned up"
